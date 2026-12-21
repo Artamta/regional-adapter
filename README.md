@@ -25,6 +25,7 @@ members  = forecast + its own past errors in the same season, from years FuXi ne
 | `data.py` | raw files -> cache -> model-ready arrays, splits |
 | `experts.py` | rolling corrections (Debias, lagged average, Persistence, climatology); smoothing; skill matching |
 | `model.py` | the network: `unet`, `fno` (neural operator), `vit`, `cnn`, `mlp` or `global` |
+| `modes.py` | ENSO, Indian Ocean Dipole, MJO and BSISO as known on the start date (an ablation) |
 | `calibrate.py` | averages runs, rescales the anomalies, makes the members from past errors |
 | `train.py` | training, yearly updates, forecasts; writes `runs/<name>/` |
 | `evaluate.py` | scores against raw FuXi, the experts and ABC; confidence intervals |
@@ -106,8 +107,10 @@ commit and then scored once on 2019-2021. Gain over ABC_strong, 95% intervals, b
 4. **What helped on the development years:** light smoothing of the experts, which correct every cell on its
    own (up to 6.7% in week-1 temperature); an ACC term in the loss; the neural operator, only together with these.
 5. **What did not:** winds and quantities derived from them, daily input, correcting every member
-   separately, a bigger network, moving the maps (it only learned to smooth), and global predictors from
-   observations since 1979.
+   separately, a bigger network, moving the maps (it only learned to smooth), global predictors from
+   observations since 1979, and the climate modes as input. Seeing the MJO lowers the week-1 RMSE by 1.3% (rain) and
+   1.9% (temperature), but the MJO of 7 years earlier does the same. ENSO clearly beats its control in week 1 in only one of
+   two trainings. The dipole and BSISO have no such control; nothing helps rain from week 2 on.
 
 Full tables: [development](results_dev.md), [test](results_test.md). In these, gains are against ABC as published.
 
@@ -132,7 +135,7 @@ independent events of each kind. The development gains come after about 80 varia
 The final model on the test years 2019-2021, from `python figures/meeting/draw.py` (diagrams: `architecture.py`).
 All of them are in `figures/meeting/`; the numbers of the first are in `scores_by_week.csv` there.
 `python figures/meeting/single.py` draws about 100 more, one panel each (regions, ten cities, single years, cases), in `figures/single/`.
-`observations.py` there scores the rain against IMERG and IMD gauges, `spatial.py` draws IMD-style state maps and maps of skill. `inputs.py` compares input boxes and input variables.
+`observations.py` there scores the rain against IMERG and IMD gauges, `spatial.py` draws IMD-style state maps and maps of skill. `inputs.py` compares input boxes and input variables, `climate_modes.py` tests ENSO, dipole, MJO and BSISO, `gifs.py` animates forecasts and BSISO.
 
 ![ACC, RMSE and bias by week](figures/meeting/scores_by_week.png)
 Wet and dry spells of the monsoon. The timing comes from FuXi, the correction fixes the level:
@@ -180,7 +183,8 @@ What each part of the model adds, on the development years:
   on are new.
 - The intervals resample blocks of start dates within the scored years. They do not include the
   difference between years, so they are too narrow for a statement about future years.
-- Most ablations are one seed; differences below about 0.5 points mean nothing.
+- Most ablations are one seed; differences below about 0.5 points mean nothing. Week 1 is noisier: two trainings
+  of one setting differ by up to 3.4% in RMSE, and extra inputs without information can "gain" almost 2%.
 - Skill matching takes 12 numbers from the validation years, so validation scores favour it.
 - `debias` and `persistence` are compact versions of Debias++ and Persistence++, not the tuned originals.
 - The 2022-2026 forecasts were run locally. Three official start dates run again this way agree with the

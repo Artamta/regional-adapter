@@ -42,6 +42,11 @@ experts:                      # rolling corrections, see experts.py
   shrink: 5                   # pseudo-cases pulling the debias correction to zero
   ridge: 10                   # pseudo-cases pulling the regression to climatology
 
+modes:                        # climate modes known on the start date (modes.py)
+  inputs: []                  # any of enso, iod, mjo, bsiso
+  expert: false               # also offer a regression on them as one more expert
+  shift_years: 0              # control: use the modes of this many years earlier
+
 model:
   members: shared             # none   : correct the ensemble mean only
                               # shared : one correction and spread factor for all 51 members

@@ -28,6 +28,7 @@ from data import LEAD_DAYS, load_config, load_data, weekly
 from evaluate import Scorer
 from experts import DAY
 from model import build_model
+from modes import add_modes
 
 matplotlib.use("Agg")
 
@@ -203,9 +204,9 @@ def main(arguments):
     loaded = None
     for overrides in runs:
         cfg = load_config(overrides)
-        key = json.dumps([cfg["data"], cfg["experts"], cfg["splits"], cfg["paths"]])
+        key = json.dumps([cfg["data"], cfg["experts"], cfg["splits"], cfg["paths"], cfg["modes"]])
         if key != loaded:                            # reuse the data between runs
-            data, loaded = load_data(cfg), key
+            data, loaded = add_modes(load_data(cfg), cfg), key
             for name in ("x", "experts", "y", "deviation", "floor"):
                 field = getattr(data, name)
                 if field.nbytes < 6e9:               # daily inputs are too big for a shared GPU

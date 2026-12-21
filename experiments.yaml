@@ -130,3 +130,33 @@ input_variables_again:
   vars_tp_t2m_again: train.networks=3 train.seed=300 experts.smooth=[0,0.6,1,2] train.acc_weight=1 data.inputs=[tp,t2m]
   vars_msl_again: train.networks=3 train.seed=300 experts.smooth=[0,0.6,1,2] train.acc_weight=1 data.inputs=[tp,t2m,msl]
   vars_wind850_again: train.networks=3 train.seed=300 experts.smooth=[0,0.6,1,2] train.acc_weight=1 data.inputs=[tp,t2m,u850,v850]
+
+# Does knowing the climate modes help? Compare with see_all and see_all_again. control = modes of 7 years earlier.
+modes_1:
+  mode_enso: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=200 modes.inputs=[enso]
+  mode_iod: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=200 modes.inputs=[iod]
+  mode_mjo: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=200 modes.inputs=[mjo]
+  mode_bsiso: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=200 modes.inputs=[bsiso]
+
+modes_1_again:
+  mode_enso_again: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=300 modes.inputs=[enso]
+  mode_iod_again: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=300 modes.inputs=[iod]
+  mode_mjo_again: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=300 modes.inputs=[mjo]
+  mode_bsiso_again: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=300 modes.inputs=[bsiso]
+
+modes_2:
+  mode_all: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=200 modes.inputs=[enso,iod,mjo,bsiso]
+  mode_expert: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=200 modes.inputs=[enso,iod,mjo,bsiso] modes.expert=true
+  mode_control: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=200 modes.inputs=[enso,iod,mjo,bsiso] modes.expert=true modes.shift_years=7
+
+modes_2_again:
+  mode_all_again: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=300 modes.inputs=[enso,iod,mjo,bsiso]
+  mode_expert_again: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=300 modes.inputs=[enso,iod,mjo,bsiso] modes.expert=true
+  mode_control_again: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=300 modes.inputs=[enso,iod,mjo,bsiso] modes.expert=true modes.shift_years=7
+
+# the same inputs with the modes of 7 years earlier: a real gain must beat these
+modes_3:
+  mode_enso_control: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=200 modes.inputs=[enso] modes.shift_years=7
+  mode_mjo_control: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=200 modes.inputs=[mjo] modes.shift_years=7
+  mode_enso_control_again: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=300 modes.inputs=[enso] modes.shift_years=7
+  mode_mjo_control_again: experts.smooth=[0,0.6,1,2] train.acc_weight=1 train.networks=3 train.seed=300 modes.inputs=[mjo] modes.shift_years=7

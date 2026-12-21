@@ -9,6 +9,7 @@ import torch
 import xarray as xr
 
 import experts
+import modes
 from calibrate import calibrate, cases_for, ensemble_crps, finished, rescale
 from data import load_config, load_data, weekly
 from evaluate import Events, crps, run_config
@@ -159,6 +160,25 @@ def test_crps_matches_definition():
     np.testing.assert_allclose(crps(members.numpy(), truth.numpy()), expected, atol=1e-5)
 
 
+def test_modes_see_only_the_past(cfg):
+    """Changing the weather from 2019 on must not change what the modes say for starts up to 1 January 2019."""
+    init, use, original = np.array(["2018-07-02", "2019-01-01"], "datetime64[ns]"), ["enso", "iod", "mjo", "bsiso"], xr.open_zarr
+    known = modes.regression(cfg, init, ["t2m"], use)
+    modes.xr.open_zarr = lambda path: original(path)[["t2m"]].pipe(lambda e: e.where(e.time < np.datetime64("2019-01-01"), e + 50))
+    try:
+        np.testing.assert_allclose(modes.regression(cfg, init, ["t2m"], use), known, atol=1e-4)
+    finally:
+        modes.xr.open_zarr = original
+    table = modes.read("data", np.array(["2019-01-01"], "datetime64[ns]"), ["bsiso"])
+    full = modes.bsiso(Path("data"))
+    modes.xr.open_zarr = lambda path: original(path).pipe(lambda e: e.where(e.time < np.datetime64("2019-01-01"), e + 50))
+    try:
+        np.testing.assert_allclose(modes.bsiso(Path("data"))[:"2019-01-01"], full[:"2019-01-01"], atol=1e-6)
+    finally:
+        modes.xr.open_zarr = original
+    assert np.isfinite(table).all()
+
+
 def test_splits_do_not_overlap(data):
     last_target = data.init + 42 * experts.DAY
     assert last_target[data.split["train"]].max() < data.init[data.split["val"]].min()
@@ -181,7 +201,7 @@ if __name__ == "__main__":
         (test_yearly_update_sees_only_the_past, (cfg, data)), (test_crps_matches_definition, ()),
         (test_calibration_sees_only_the_past, (data,)), (test_calibration_prefers_unseen_years, (data,)),
         (test_rescale_sees_only_the_past, (cfg, data)),
-        (test_extremes_see_only_the_past, (cfg, data)),
+        (test_extremes_see_only_the_past, (cfg, data)), (test_modes_see_only_the_past, (cfg,)),
     ]
     for check, arguments in checks:
         check(*arguments)

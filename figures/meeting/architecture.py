@@ -83,10 +83,10 @@ def architecture(d):
     b.box(440, 0, 500, 258, NETWORK, "10 trained networks", "In: 37 maps for each week\n(FuXi mean and spread, corrected\nforecasts, recent weather, season, place)")
     b.box(462, 152, 218, 88, PAPER, "", "5 × U-Net with\na transformer", size=16)
     b.box(700, 152, 218, 88, PAPER, "", "5 × Fourier\nneural operator", size=16)
-    b.box(440, 330, 500, 280, EXPERT, "Simple corrections, no training", "Refitted at every start date")
+    b.box(440, 330, 500, 280, EXPERT, "Simple corrections, no training", "Refitted at every start date. Persistence\nalso uses the recent weather")
     for x, name, label in ((462, "debias", "Debias"), (622, "lagged", "Lagged"), (782, "persistence", "Persistence")):
-        b.map(x + 10, 408, 118, maps[name], d, outline)
-        b.text(x + 68, 544, label, size=16.5)
+        b.map(x + 19, 434, 100, maps[name], d, outline)
+        b.text(x + 68, 547, label, size=16.5)
     b.text(690, 582, "× 4 smoothing widths = 12 candidate maps", size=16.5, weight="bold")
     # ---- mix, calibration, output
     b.box(1030, 186, 264, 238, NETWORK, "Mix", "At every cell and week:", size=16)
@@ -112,7 +112,7 @@ def architecture(d):
     b.box(0, 650, 1664, 110, "#ffffff", "", "", lw=0)
     b.text(20, 684, "Training", size=19, ha="left", weight="bold")
     b.text(170, 684, "loss = squared error of the mean + CRPS of the members + (1 − ACC), over India only", ha="left")
-    b.text(170, 727, "learn on 2002-2016, stop early on 2017-18, then every January 2 more epochs on the finished years since 2017", ha="left")
+    b.text(170, 727, "learn on 2002-2016, stop early on 2017-18, then two more epochs every January on the finished years since 2017", ha="left")
     save(b.figure, "architecture")
 
 
