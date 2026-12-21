@@ -68,7 +68,7 @@ use the development years, validation + recent.
 ## Results
 
 Final model: `updated_x5`, five averaged networks that are updated every January on the finished
-years since 2017. It was the best of 29 runs on the development years. Gain over ABC (Mouatadid
+years since 2017. It was the best of 31 runs on the development years. Gain over ABC (Mouatadid
 et al. 2023), same dates and cells, positive is better:
 
 | | tp W1-2 | tp W3-6 | t2m W1-2 | t2m W3-6 |
