@@ -9,8 +9,8 @@ import torch
 import xarray as xr
 
 import experts
-from calibrate import calibrate, cases_for, ensemble_crps, finished
-from data import load_config, load_data
+from calibrate import calibrate, cases_for, ensemble_crps, finished, rescale
+from data import load_config, load_data, weekly
 from evaluate import Events, crps, run_config
 from extremes import network_probability
 from model import build_model
@@ -127,6 +127,21 @@ def test_extremes_see_only_the_past(cfg, data):
     assert (before[5:] - after[5:]).abs().max() > 0.01
 
 
+def test_rescale_sees_only_the_past(cfg, data):
+    """Changing every observation that was still in the future must not change the factor."""
+    cases, _ = cases_for("dev", data)
+    mean, changed = weekly(data.forecasts["debias"][cases]), copy.copy(data)
+    row = int(np.flatnonzero(data.init[cases] >= np.datetime64("2023-07-01"))[0])
+    changed.truth = data.truth.copy()
+    for week in range(6):
+        changed.truth[data.init + 7 * (week + 1) * experts.DAY > data.init[cases[row]], week] += 30
+    before, after = (rescale(mean, "dev", d, cfg["calibration"]) for d in (data, changed))
+    np.testing.assert_array_equal(before[: row + 1], after[: row + 1])
+    assert not np.array_equal(before[row + 30 :], after[row + 30 :]), "the past is ignored"
+    old = data.init[cases] < np.datetime64("2017-01-01")
+    np.testing.assert_allclose(before[old], mean[old].clip(min=[[[0]], [[-np.inf]]]), atol=1e-3)
+
+
 def test_calibration_prefers_unseen_years(data):
     """Late start dates learn their spread only from years FuXi never saw, early ones still
     have a history."""
@@ -165,6 +180,7 @@ if __name__ == "__main__":
         (test_untrained_model_is_expert_average, (cfg, data)), (test_splits_do_not_overlap, (data,)),
         (test_yearly_update_sees_only_the_past, (cfg, data)), (test_crps_matches_definition, ()),
         (test_calibration_sees_only_the_past, (data,)), (test_calibration_prefers_unseen_years, (data,)),
+        (test_rescale_sees_only_the_past, (cfg, data)),
         (test_extremes_see_only_the_past, (cfg, data)),
     ]
     for check, arguments in checks:
