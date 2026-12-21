@@ -26,30 +26,40 @@ splits:                       # start-date years, inclusive
   recent: [2022, 2026]        # different FuXi build, so reported separately
 
 experts:                      # rolling corrections, see experts.py
-  use: [persistence]          # what the model starts from. Several are mixed with learned weights:
-                              # any of raw, debias, persistence, climatology
+  use: [debias, lagged, persistence]   # what the model starts from. Several are mixed with learned weights:
+                              # any of raw, debias, lagged, persistence, climatology
   clim_years: 20
   clim_margin: 15             # days either side of the target date
   debias_years: 20
   debias_margin: 35
+  lag_days: 7                 # average FuXi starts of the last .. days, 0 = latest start only
   shrink: 5                   # pseudo-cases pulling the debias correction to zero
   ridge: 10                   # pseudo-cases pulling the regression to climatology
 
 model:
-  width: 16                   # U-Net channels at full resolution
-  layers: 2                   # transformer layers in latent space, 0 = plain U-Net
+  members: shared             # none   : correct the ensemble mean only
+                              # shared : one correction and spread factor for all 51 members
+                              # each   : the network sees and corrects every member separately
+  kind: unet                  # unet | vit | cnn | mlp | global
+                              # mlp: every cell on its own. global: only one weight per week and variable
+  width: 16                   # channels at full resolution
+  layers: 2                   # transformer layers (unet: in latent space, 0 = none)
   heads: 4
   dropout: 0.2
   residual: true              # add a learned correction on top of the expert mixture
 
 train:
-  loss: mse                   # mse | huber
-  bias_weight: 0.0            # extra penalty on the batch-mean error of every cell
+  loss: mse+crps              # crps | mse+crps (both need members) | mse | huber (on the ensemble mean)
   region: india               # india | box : where the loss is computed
-  epochs: 60
-  patience: 12
-  batch_size: 32
+  sample_members: 51          # random members per training step
+  epochs: 40                  # on splits.train, keeping the best validation epoch
+  patience: 8
   lr: 1.0e-4
+  update_epochs: 0            # each January from 2018 on: extra epochs on all earlier years from
+  update_from: 2017           # `update_from` on, as ABC does. 0 = frozen after training
+  update_lr: 1.0e-4
+  batch_size: 32
   weight_decay: 0.05
   seed: 0
+  networks: 1                 # train this many networks (seed, seed+1, ..) and average them
   device: cuda

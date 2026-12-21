@@ -6,7 +6,8 @@ are refitted on the cases that were already observed on that date.
 
     climatology   mean of the last `clim_years` years around the target date
     debias        FuXi + its mean past error at this lead and time of year   (Debias++)
-    persistence   regression on FuXi and the last two observed weeks         (Persistence++)
+    lagged        the same for FuXi averaged over the starts of the last `lag_days` days
+    persistence   regression on debias and the last two observed weeks      (Persistence++)
 
 Shapes:  N start dates, S lead steps, V target variables, H x W grid.
 Step s covers the days  init + s*step_days + 1  ...  init + (s+1)*step_days.
@@ -61,14 +62,34 @@ def debias(raw, truth, init, step_days, years, margin, shrink):
     return result
 
 
+def lagged_mean(daily, init, step_days, lag_days):
+    """Average of all FuXi starts of the last `lag_days` days that cover the same target days.
+
+    daily: [N, 42, V, H, W].  Returns [N, S, V, H, W]."""
+    leads = daily.shape[1]
+    total = np.concatenate([np.zeros_like(daily[:, :1]), np.cumsum(daily, axis=1, dtype=np.float32)], axis=1)
+    first = np.arange(0, leads, step_days)
+    result = (total[:, first + step_days] - total[:, first]) / step_days
+    count = np.ones((len(daily), len(first)), np.float32)
+    for back in range(1, lag_days // 3 + 1):                  # starts are 3 or 4 days apart
+        for i in range(back, len(daily)):
+            gap = int((init[i] - init[i - back]) / DAY)
+            if gap > lag_days:
+                continue
+            use = first[first + step_days + gap <= leads]
+            result[i, : len(use)] += (total[i - back, use + gap + step_days] - total[i - back, use + gap]) / step_days
+            count[i, : len(use)] += 1
+    return result / count[:, :, None, None, None]
+
+
 def persistence(forecast, truth, clim, recent, scale, init, step_days, ridge):
     """Per-cell ridge regression of the observed anomaly, refitted for every start date.
 
     Predictors: forecast anomaly, observed anomaly of the last two weeks, constant.
     recent: [N, 2, V, H, W],  scale: [1, V, 1, 1]
     """
-    result = np.empty_like(forecast)
-    for s in range(forecast.shape[1]):
+    result = np.empty_like(clim)
+    for s in range(clim.shape[1]):
         x = [(forecast[:, s] - clim[:, s]) / scale, recent[:, 0] / scale, recent[:, 1] / scale]
         x = torch.from_numpy(np.stack([*x, np.ones_like(x[0])], axis=-1)).double()
         y = torch.from_numpy(np.nan_to_num((truth[:, s] - clim[:, s]) / scale)).double()
@@ -81,7 +102,7 @@ def persistence(forecast, truth, clim, recent, scale, init, step_days, ridge):
 
         end = init + (s + 1) * step_days * DAY
         observed = np.searchsorted(end, init, side="right")   # cases finished at each start date
-        weights = torch.linalg.solve(xx[observed] + ridge * torch.eye(4), xy[observed])
+        weights = torch.linalg.solve(xx[observed] + ridge * torch.eye(x.shape[-1]), xy[observed])
         result[:, s] = clim[:, s] + (weights * x).sum(dim=-1).numpy() * scale
     return result
 
@@ -106,11 +127,14 @@ def observations(truth_daily, time, init, steps, step_days, cfg):
     return truth, clim, recent, scale
 
 
-def compute_experts(raw, truth, clim, recent, scale, init, step_days, cfg):
-    """All corrected forecasts, as a dict of [N, S, V, H, W] arrays."""
-    debiased = debias(raw, truth, init, step_days, cfg["debias_years"], cfg["debias_margin"], cfg["shrink"])
+def compute_experts(raw_daily, truth, clim, recent, scale, init, step_days, cfg):
+    """All corrected forecasts, as a dict of [N, S, V, H, W] arrays. raw_daily: [N, 42, V, H, W]"""
+    options = init, step_days, cfg["debias_years"], cfg["debias_margin"], cfg["shrink"]
+    raw = raw_daily.reshape(len(init), -1, step_days, *raw_daily.shape[2:]).mean(axis=2)
+    debiased = debias(raw, truth, *options)
+    lagged = debias(lagged_mean(raw_daily, init, step_days, cfg["lag_days"]), truth, *options)
     regressed = persistence(debiased, truth, clim, recent, scale, init, step_days, cfg["ridge"])
-    return {"raw": raw, "debias": debiased, "persistence": regressed, "climatology": clim}
+    return {"raw": raw, "debias": debiased, "lagged": lagged, "persistence": regressed, "climatology": clim}
 
 
 def match_skill(raw, truth, clim, init, seen_until, reference, weights):
@@ -123,10 +147,10 @@ def match_skill(raw, truth, clim, init, seen_until, reference, weights):
         mixed anomaly = a * own anomaly + sqrt(1 - a^2) * other year's anomaly
 
     This keeps FuXi's climatology, variance and spatial patterns and only removes signal.
-    `a` (one number per lead step) is the ratio of the anomaly correlation in the
+    `a` (one number per lead step and target) is the ratio of the anomaly correlation in the
     `reference` cases to that in the seen years.
 
-    Returns the function that mixes a field [N, S, any, H, W], and a.
+    Returns the function that mixes a field [N, S, K, H, W] with factors [S, K], and a [S, V].
     """
     years = init.astype("datetime64[Y]").astype(int) + 1970
     seen = np.flatnonzero(years <= seen_until)
@@ -141,14 +165,14 @@ def match_skill(raw, truth, clim, init, seen_until, reference, weights):
         total = lambda a: (a.mean(axis=0) * weights).sum(axis=(-2, -1))      # [S, V]
         return total(f * t) / np.sqrt(total(f**2) * total(t**2))
 
-    a = (correlation(reference) / correlation(seen)).mean(axis=1).clip(0, 1)
+    a = (correlation(reference) / correlation(seen)).clip(0, 1)
     rng = np.random.default_rng(0)
     n_years = len(calendar)
-    shift = rng.integers(1, n_years, size=(n_years, dates))   # never the same year
+    shift = rng.integers(1, n_years, size=(n_years, 1))       # never the same year
     other = ((np.arange(n_years)[:, None] + shift) % n_years) * dates + np.arange(dates)
 
-    def mix(field):
-        result, a_ = field.copy(), a.reshape(1, -1, 1, 1, 1).astype(np.float32)
+    def mix(field, factors):
+        result, a_ = field.copy(), factors[None, :, :, None, None].astype(np.float32)
         own = field[seen]
         slot = own.reshape(n_years, dates, *own.shape[1:]).mean(axis=0)[np.tile(np.arange(dates), n_years)]
         result[seen] = slot + a_ * (own - slot) + np.sqrt(1 - a_**2) * (own[other.ravel()] - slot)

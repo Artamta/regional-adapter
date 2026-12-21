@@ -39,27 +39,35 @@ splits:
   - 2026
 experts:
   use:
+  - debias
+  - lagged
   - persistence
   clim_years: 20
   clim_margin: 15
   debias_years: 20
   debias_margin: 35
+  lag_days: 7
   shrink: 5
   ridge: 10
 model:
+  members: shared
+  kind: unet
   width: 16
   layers: 2
   heads: 4
   dropout: 0.2
   residual: true
 train:
-  loss: mse
-  bias_weight: 0.0
+  loss: mse+crps
   region: india
-  epochs: 60
-  patience: 12
-  batch_size: 32
+  sample_members: 51
+  epochs: 40
+  patience: 8
   lr: 0.0001
+  update_epochs: 0
+  update_from: 2017
+  update_lr: 0.0001
+  batch_size: 32
   weight_decay: 0.05
   seed: 0
   device: cuda

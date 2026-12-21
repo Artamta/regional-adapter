@@ -1,0 +1,45 @@
+# Groups of runs:  python train.py experiments.yaml architecture
+# Each line is  name: overrides of config.yaml. `default` is config.yaml itself.
+
+setup:                        # what do members and yearly updates bring?
+  default: ""
+  mean_only: model.members=none train.loss=mse
+  updated: train.update_epochs=5
+  updated_all_years: train.update_epochs=2 train.update_from=2002
+  each_member: model.members=each train.sample_members=8 train.batch_size=16
+
+architecture:
+  global_weights: model.kind=global model.residual=false
+  mlp: model.kind=mlp
+  cnn: model.kind=cnn
+  vit: model.kind=vit
+  unet_only: model.layers=0
+  width8: model.width=8
+  width32: model.width=32
+  layers4: model.layers=4
+
+training:
+  no_residual: model.residual=false
+  crps: train.loss=crps
+  mse: train.loss=mse
+  huber: train.loss=huber
+  box: train.region=box
+  dropout40: model.dropout=0.4
+  lr_high: train.lr=5e-4
+  lr_low: train.lr=3e-5
+
+experts:
+  persistence_only: experts.use=[persistence]
+  with_climatology: experts.use=[debias,lagged,persistence,climatology]
+  no_matching: data.match_skill=false
+  raw_only: experts.use=[raw]
+
+daily:                        # 42 daily steps in, weekly forecasts out
+  daily: data.step_days=1 train.epochs=12 train.patience=4
+
+ensemble:                     # averages of several networks
+  default_x5: train.networks=5
+  vit_x5: model.kind=vit train.networks=5
+  layers4_x5: model.layers=4 train.networks=5
+  no_residual_x5: model.residual=false train.networks=5
+  updated_x5: train.networks=5 train.update_epochs=2

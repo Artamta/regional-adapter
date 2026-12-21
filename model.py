@@ -1,11 +1,12 @@
-"""The adapter: a small U-Net with a space-time transformer in its latent space.
+"""The adapter: a network that mixes and corrects the rolling experts.
 
-For every cell, week and variable the network predicts
+For every cell, step and variable it predicts
 
-    corrected = sum_e  weight_e * expert_e  +  residual
+    centre   = sum_e  weight_e * expert_e  +  residual
+    member_i = centre + spread * (FuXi member_i - FuXi mean)
 
-where the weights are a softmax over the rolling experts of experts.py. The last
-layer starts at zero, so an untrained model is the plain average of the experts.
+The last layer starts at zero, so an untrained model is the plain average of the experts
+with FuXi's own spread. Predictions are weekly; daily steps are averaged at the end.
 """
 
 import torch
@@ -14,25 +15,26 @@ from torch import nn
 
 
 class ConvBlock(nn.Module):
-    """Two convolutions with a skip connection."""
+    """Two convolutions with a skip connection. kernel=1 looks at single cells only."""
 
-    def __init__(self, inputs, outputs, dropout):
+    def __init__(self, inputs, outputs, dropout, kernel=3):
         super().__init__()
         self.skip = nn.Conv2d(inputs, outputs, 1)
         self.body = nn.Sequential(
-            nn.Conv2d(inputs, outputs, 3, padding=1), nn.GroupNorm(8, outputs), nn.GELU(), nn.Dropout2d(dropout),
-            nn.Conv2d(outputs, outputs, 3, padding=1), nn.GroupNorm(8, outputs), nn.GELU(),
+            nn.Conv2d(inputs, outputs, kernel, padding="same"), nn.GroupNorm(8, outputs), nn.GELU(), nn.Dropout2d(dropout),
+            nn.Conv2d(outputs, outputs, kernel, padding="same"), nn.GroupNorm(8, outputs), nn.GELU(),
         )
 
     def forward(self, x):
         return self.skip(x) + self.body(x)
 
 
-class LatentTransformer(nn.Module):
+class SpaceTimeTransformer(nn.Module):
     """Attention over all lead steps and all latent grid cells together."""
 
     def __init__(self, dim, layers, heads, dropout, steps, cells):
         super().__init__()
+        self.steps = steps
         self.step_embedding = nn.Parameter(0.02 * torch.randn(1, steps, 1, dim))
         self.cell_embedding = nn.Parameter(0.02 * torch.randn(1, 1, cells, dim))
         layer = nn.TransformerEncoderLayer(
@@ -40,53 +42,109 @@ class LatentTransformer(nn.Module):
         )
         self.encoder = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
 
-    def forward(self, z, batch):
+    def forward(self, z):
         _, dim, height, width = z.shape
-        tokens = z.flatten(2).transpose(1, 2).reshape(batch, -1, height * width, dim)
+        tokens = z.flatten(2).transpose(1, 2).reshape(-1, self.steps, height * width, dim)
         tokens = tokens + self.step_embedding + self.cell_embedding
         tokens = self.encoder(tokens.flatten(1, 2))
         return tokens.reshape(-1, height * width, dim).transpose(1, 2).reshape(z.shape)
 
 
-class Adapter(nn.Module):
-    def __init__(self, channels, steps, experts, targets, grid, width, layers, heads, dropout, residual):
-        super().__init__()
-        self.experts, self.targets, self.residual = experts, targets, residual
-        latent_cells = -(-grid[0] // 4) * -(-grid[1] // 4)       # two poolings, rounded up
+class UNet(nn.Module):
+    """Two poolings, with an optional transformer at the coarsest level."""
 
-        self.step_embedding = nn.Parameter(torch.zeros(steps, width, 1, 1))
-        self.stem = nn.Conv2d(channels, width, 1)
+    def __init__(self, width, layers, heads, dropout, steps, grid):
+        super().__init__()
+        cells = -(-grid[0] // 4) * -(-grid[1] // 4)
         self.encoder1 = ConvBlock(width, width, dropout)
         self.encoder2 = ConvBlock(width, 2 * width, dropout)
         self.latent = ConvBlock(2 * width, 4 * width, dropout)
-        self.transformer = (
-            LatentTransformer(4 * width, layers, heads, dropout, steps, latent_cells) if layers else None
-        )
+        self.transformer = SpaceTimeTransformer(4 * width, layers, heads, dropout, steps, cells) if layers else nn.Identity()
         self.decoder2 = ConvBlock(4 * width + 2 * width, 2 * width, dropout)
         self.decoder1 = ConvBlock(2 * width + width, width, dropout)
-        self.head = nn.Conv2d(width, (experts + 1) * targets, 1)
+
+    def forward(self, h):
+        skip1 = self.encoder1(h)
+        skip2 = self.encoder2(F.avg_pool2d(skip1, 2, ceil_mode=True))
+        z = self.transformer(self.latent(F.avg_pool2d(skip2, 2, ceil_mode=True)))
+        h = self.decoder2(torch.cat([F.interpolate(z, skip2.shape[-2:], mode="bilinear"), skip2], dim=1))
+        return self.decoder1(torch.cat([F.interpolate(h, skip1.shape[-2:], mode="bilinear"), skip1], dim=1))
+
+
+class ViT(nn.Module):
+    """Transformer only, on 3 x 3 patches."""
+
+    def __init__(self, width, layers, heads, dropout, steps, grid):
+        super().__init__()
+        self.down = nn.Conv2d(width, 4 * width, 3, stride=3)
+        self.transformer = SpaceTimeTransformer(4 * width, layers, heads, dropout, steps, (grid[0] // 3) * (grid[1] // 3))
+        self.up = nn.ConvTranspose2d(4 * width, width, 3, stride=3)
+
+    def forward(self, h):
+        return h + self.up(self.transformer(self.down(h)))
+
+
+def build_body(kind, width, layers, heads, dropout, steps, grid):
+    if kind == "unet":
+        return UNet(width, layers, heads, dropout, steps, grid)
+    if kind == "vit":
+        return ViT(width, layers, heads, dropout, steps, grid)
+    if kind in ("cnn", "mlp"):                      # mlp: every cell on its own
+        kernel = 3 if kind == "cnn" else 1
+        return nn.Sequential(*[ConvBlock(width, width, dropout, kernel) for _ in range(2)])
+    if kind == "global":                            # weights depend on lead step and variable only
+        return nn.Identity()
+    raise ValueError(f"unknown model.kind: {kind}")
+
+
+def no_negative_rain(members, floor):
+    """Clip members [B, M, ...] at `floor`, then rescale them so that clipping does not
+    raise the ensemble mean. Variables without a floor (-inf) are left alone."""
+    limited = torch.isfinite(floor)
+    zero = torch.where(limited, floor, 0.0)
+    mean = (members.mean(dim=1, keepdim=True) - zero).clamp(min=0)
+    clipped = (members - zero).clamp(min=0)
+    rescaled = zero + clipped * mean / clipped.mean(dim=1, keepdim=True).clamp(min=1e-6)
+    return torch.where(limited, rescaled, members)
+
+
+class Adapter(nn.Module):
+    def __init__(self, channels, steps, experts, targets, grid, kind, width, layers, heads, dropout, residual, members):
+        super().__init__()
+        self.experts, self.targets, self.residual, self.members = experts, targets, residual, members
+        self.kind = kind
+        self.step_embedding = nn.Parameter(0.1 * torch.randn(steps, width, 1, 1))
+        self.stem = nn.Conv2d(channels + (targets if members == "each" else 0), width, 1)
+        self.body = build_body(kind, width, layers, heads, dropout, steps, grid)
+        self.head = nn.Conv2d(width, (experts + 2) * targets, 1)
         nn.init.zeros_(self.head.weight)
         nn.init.zeros_(self.head.bias)
 
-    def forward(self, x, experts, return_weights=False):
-        """x [B, S, C, H, W], experts [B, S, E, V, H, W] -> [B, S, V, H, W]"""
+    def forward(self, x, experts, deviation, floor):
+        """
+        x          [B, S, C, H, W]      input channels
+        experts    [B, S, E, V, H, W]
+        deviation  [B, M, 6, V, H, W]   weekly FuXi members minus their mean
+        floor      [B, 6, V, H, W]      lowest possible value (no negative rain)
+        returns    [B, M, 6, V, H, W]   corrected weekly members; M = 1 if members = none
+        """
         batch, steps, _, height, width = x.shape
-        h = self.stem(x.flatten(0, 1)) + self.step_embedding.repeat(batch, 1, 1, 1)
+        count = deviation.shape[1]
+        if self.members == "each":                  # the network sees every member separately
+            own = deviation.repeat_interleave(steps // 6, dim=2)
+            x = torch.cat([x[:, None].expand(-1, count, *x.shape[1:]), own], dim=3).flatten(0, 1)
+        h = self.stem(x.flatten(0, 1)) * (self.kind != "global") + self.step_embedding.repeat(len(x), 1, 1, 1)
+        out = self.head(self.body(h)).reshape(batch, -1, steps, self.experts + 2, self.targets, height, width)
 
-        skip1 = self.encoder1(h)
-        skip2 = self.encoder2(F.avg_pool2d(skip1, 2, ceil_mode=True))
-        z = self.latent(F.avg_pool2d(skip2, 2, ceil_mode=True))
-        if self.transformer:
-            z = self.transformer(z, batch)
-        h = self.decoder2(torch.cat([F.interpolate(z, skip2.shape[-2:], mode="bilinear"), skip2], dim=1))
-        h = self.decoder1(torch.cat([F.interpolate(h, skip1.shape[-2:], mode="bilinear"), skip1], dim=1))
-
-        out = self.head(h).reshape(batch, steps, self.experts + 1, self.targets, height, width)
-        weights = out[:, :, :-1].softmax(dim=2)
-        corrected = (weights * experts).sum(dim=2)
+        weights = out[:, :, :, :-2].softmax(dim=3)
+        centre = (weights * experts[:, None]).sum(dim=3)
         if self.residual:
-            corrected = corrected + out[:, :, -1]
-        return (corrected, weights) if return_weights else corrected
+            centre = centre + out[:, :, :, -2]
+        weekly = lambda a: a.unflatten(2, (6, steps // 6)).mean(dim=3)
+        result = weekly(centre)
+        if self.members != "none":
+            result = result + weekly(out[:, :, :, -1]).exp() * deviation
+        return no_negative_rain(result, floor[:, None])
 
 
 def build_model(cfg, data):

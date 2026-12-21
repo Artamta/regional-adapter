@@ -9,7 +9,9 @@ import xarray as xr
 
 import experts
 from data import load_config, load_data
+from evaluate import crps
 from model import build_model
+from train import Trainer, ensemble_crps
 
 
 def load_raw(cfg):
@@ -17,8 +19,7 @@ def load_raw(cfg):
     forecast = xr.open_zarr("data/forecast.zarr")
     truth = np.stack([era5.tp.values, era5.t2m.values], axis=1)
     daily = forecast["mean"].sel(variable=["tp", "t2m"]).values
-    raw = daily.reshape(len(daily), 6, 7, *daily.shape[2:]).mean(axis=2)
-    return raw, truth, era5.time.values, forecast.init.values
+    return daily, truth, era5.time.values, forecast.init.values
 
 
 def test_no_future_leak(cfg, raw, truth, time, init):
@@ -34,7 +35,7 @@ def test_no_future_leak(cfg, raw, truth, time, init):
     with ThreadPoolExecutor(2) as pool:
         (before, seen), (after, seen_changed) = pool.map(run, (truth, changed))
     past = init <= cut
-    for name in ("debias", "persistence", "climatology"):
+    for name in ("debias", "lagged", "persistence", "climatology"):
         assert np.array_equal(before[name][past], after[name][past]), f"{name} sees the future"
         assert not np.array_equal(before[name][~past], after[name][~past]), f"{name} ignores the past"
     assert np.array_equal(seen[past], seen_changed[past])
@@ -46,7 +47,7 @@ def test_lead_alignment(raw, truth, time, init):
     error = {}
     for shift in (-1, 0, 1):
         observed = experts.step_means(truth, start + shift, 1, 7)
-        error[shift] = np.sqrt(((observed - raw[:2000, :1]) ** 2).mean(axis=(0, 1, 3, 4)))
+        error[shift] = np.sqrt(((observed - raw[:2000, :7].mean(axis=1, keepdims=True)) ** 2).mean(axis=(0, 1, 3, 4)))
     assert (error[0] < error[-1]).all() and (error[0] < error[1]).all(), error
 
 
@@ -68,8 +69,29 @@ def test_matches_abc_truth(cfg, data):
 def test_untrained_model_is_expert_average(cfg, data):
     model = build_model(cfg, data).eval()
     with torch.no_grad():
-        output = model(data.x[:4], data.experts[:4])
-    torch.testing.assert_close(output, data.experts[:4].mean(dim=2), atol=1e-5, rtol=1e-5)
+        output = model(data.x[:4], data.experts[:4], data.deviation[:4], data.floor[:4])
+    expected = data.experts[:4].mean(dim=2).maximum(data.floor[:4])
+    torch.testing.assert_close(output.mean(dim=1), expected, atol=1e-4, rtol=1e-4)
+    assert (output >= data.floor[:4, None] - 1e-5).all(), "negative rain"
+
+
+def test_yearly_update_sees_only_the_past(cfg, data):
+    """The January update of 2020 must not use a case that was still running."""
+    cfg = copy.deepcopy(cfg)
+    cfg["train"].update(device="cpu", update_epochs=1)
+    trainer, used = Trainer(cfg, data, seed=0), []
+    trainer.run_epoch = lambda index, optimizer: used.append(index)
+    trainer.update(2020)
+    assert (data.init[used[0]] + 42 * experts.DAY).max() < np.datetime64("2020-01-01")
+    assert data.init[used[0]].min() >= np.datetime64("2017-01-01")
+
+
+def test_crps_matches_definition():
+    members, truth = torch.randn(3, 7, 5), torch.randn(3, 5)
+    pairs = (members[:, :, None] - members[:, None]).abs().sum(dim=(1, 2)) / (2 * 7 * 6)
+    expected = (members - truth[:, None]).abs().mean(dim=1) - pairs
+    torch.testing.assert_close(ensemble_crps(members, truth), expected)
+    np.testing.assert_allclose(crps(members.numpy(), truth.numpy()), expected, atol=1e-5)
 
 
 def test_splits_do_not_overlap(data):
@@ -86,6 +108,7 @@ if __name__ == "__main__":
     checks = [
         (test_no_future_leak, (cfg, *raw)), (test_lead_alignment, raw), (test_matches_abc_truth, (cfg, data)),
         (test_untrained_model_is_expert_average, (cfg, data)), (test_splits_do_not_overlap, (data,)),
+        (test_yearly_update_sees_only_the_past, (cfg, data)), (test_crps_matches_definition, ()),
     ]
     for check, arguments in checks:
         check(*arguments)
