@@ -68,12 +68,13 @@ Model choices use the development years, validation + recent. The final years ar
 ## Results
 
 Final model: `updated_x5`, five averaged networks that are updated every January on the finished
-years since 2017. It was the best of 31 runs on the development years. Gain over ABC (Mouatadid
+years since 2017. It was the best of 31 runs on the development years, which then still included
+2025-2026. Gain over ABC (Mouatadid
 et al. 2023), same dates and cells, positive is better:
 
 | | tp W1-2 | tp W3-6 | t2m W1-2 | t2m W3-6 |
 |---|---|---|---|---|
-| RMSE, development years | +4.0% | +0.5% | +11.2% | +3.9% |
+| RMSE, development years | +4.1% | +0.3% | +12.1% | +4.7% |
 | **RMSE, test 2019-2021** | **+3.2%** | -0.3% | **+6.3%** | -0.6% |
 | 95% interval, test | 2.5 to 4.0 | -0.7 to 0.1 | 3.6 to 8.9 | -3.8 to 2.6 |
 | CRPS, test | +12.2% | +0.6% | +12.9% | +1.3% |
@@ -81,8 +82,9 @@ et al. 2023), same dates and cells, positive is better:
 
 Full tables: [development](results_dev.md), [test](results_test.md).
 
-1. **On test the model beats ABC in weeks 1-2 and only ties it in weeks 3-6.** Part of the
-   development gain did not carry over. The Persistence++ expert alone does as well on test.
+1. **On test the gain over ABC is almost all week 1** (rain +7%, temperature +13%). Weeks 2-5 are
+   ties and rain in week 6 is slightly worse, so part of the development gain did not carry over.
+   The Persistence++ expert alone does as well on test.
 2. **CRPS is not a win yet.** ABC with one tuned spread factor per week is as good or better.
 3. **Temperature is about 0.26 K too warm on test**, more than the experts it starts from. The
    network seems to learn a constant offset from the few years after 2016.
