@@ -21,9 +21,10 @@ data:
 
 splits:                       # start-date years, inclusive
   train: [2002, 2016]         # FuXi itself was trained on these years
-  val: [2017, 2018]           # all model choices are made here
-  test: [2019, 2021]
-  recent: [2022, 2026]        # different FuXi build, so reported separately
+  val: [2017, 2018]           # early stopping; val + recent = dev, where all choices are made
+  test: [2019, 2021]          # opened for three models already, never tune on it
+  recent: [2022, 2024]        # FuXi run locally
+  final: [2025, 2026]         # opened once, for the model of the paper
 
 experts:                      # rolling corrections, see experts.py
   use: [debias, lagged, persistence]   # what the model starts from. Several are mixed with learned weights:

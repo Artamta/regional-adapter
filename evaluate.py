@@ -190,7 +190,7 @@ def summary(split):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("runs", nargs="*", type=Path, help="runs to score first (training already scores dev)")
-    parser.add_argument("--split", default="dev", choices=["dev", "val", "test", "recent"])
+    parser.add_argument("--split", default="dev", choices=["dev", "val", "recent", "test", "final"])
     args = parser.parse_args()
     for run in args.runs:
         cfg = yaml.safe_load((run / "config.yaml").read_text())

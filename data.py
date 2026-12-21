@@ -130,7 +130,7 @@ def split_indices(init, splits):
         if name in ("train", "val"):
             keep &= init + LEAD_DAYS * DAY < np.datetime64(f"{last + 1}-01-01")
         result[name] = np.flatnonzero(keep)
-    result["dev"] = np.concatenate([result["val"], result["recent"]])      # everything but the test years
+    result["dev"] = np.concatenate([result["val"], result["recent"]])      # years for model choices
     return result
 
 

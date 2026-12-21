@@ -62,8 +62,8 @@ Raw data is reached through links in `data/source/` (not in git), so no cluster 
 | `abc_baseline` | stored ABC forecasts, `india_era5_<variable>_W<week>.npz` |
 
 Truth: ERA5 daily, 1979 to 2026-10-08. Lead day k is the day `start + k`.
-Splits: train 2002-2016, validation 2017-2018, test 2019-2021, recent 2022-2026. Model choices
-use the development years, validation + recent.
+Splits: train 2002-2016, validation 2017-2018, recent 2022-2024, test 2019-2021, final 2025-2026.
+Model choices use the development years, validation + recent. The final years are opened once.
 
 ## Results
 
