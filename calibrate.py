@@ -52,14 +52,22 @@ def root(field, rain):
     return field
 
 
-def add_spread(mean, shape, rain):
+def add_spread(mean, shape, rain, steps=25):
     """Members [N, M, 6, V, C] = mean + shape, where `shape` is in cube-root units for rain.
-    Rain is rescaled so that the ensemble mean stays `mean`."""
-    members = root(mean, rain)[:, None] + shape
-    if rain is not None:
-        cubed = members[..., rain, :].clamp(min=0) ** 3
-        target = mean[:, None, :, rain].clamp(min=0)
-        members[..., rain, :] = cubed * target / cubed.mean(dim=1, keepdim=True).clamp(min=1e-6)
+
+    Cubing and clipping at zero would raise the average rain. So the centre of the rain
+    members is first moved down, by bisection, until their average is `mean` again."""
+    centre = root(mean, rain)[:, None]
+    if rain is None:
+        return centre + shape
+    target, own = mean[:, None, :, rain].clamp(min=0), shape[..., rain, :]
+    low, high = -own.abs().amax(dim=1, keepdim=True), centre[..., rain, :]      # too dry, too wet
+    for _ in range(steps):
+        middle = (low + high) / 2
+        wet = ((middle + own).clamp(min=0) ** 3).mean(dim=1, keepdim=True) > target
+        low, high = torch.where(wet, low, middle), torch.where(wet, middle, high)
+    members = centre + shape
+    members[..., rain, :] = (high + own).clamp(min=0) ** 3
     return members
 
 
