@@ -17,6 +17,8 @@ data:
   targets: [tp, t2m]          # variables it corrects
   step_days: 7                # 7 = weekly means (6 steps), 1 = daily (42 steps). Scores are always weekly.
   match_skill: true           # remove the unrealistic skill of FuXi's own training years (experts.py)
+  match_years: [2017, 2018]   # honest years that show FuXi's real skill
+  match_noise: true           # refill the removed variance with another year's forecast; false only damps
   fuxi_trained_until: 2016
 
 splits:                       # start-date years, inclusive

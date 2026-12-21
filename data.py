@@ -127,10 +127,11 @@ def split_indices(init, splits):
     result = {}
     for name, (first, last) in splits.items():
         keep = (year >= first) & (year <= last)
-        if name in ("train", "val"):
+        if name in ("train", "val", "match"):
             keep &= init + LEAD_DAYS * DAY < np.datetime64(f"{last + 1}-01-01")
         result[name] = np.flatnonzero(keep)
-    result["dev"] = np.concatenate([result["val"], result["recent"]])      # years for model choices
+    dev = np.concatenate([result["val"], result["recent"]])                # years for model choices
+    result["dev"] = np.setdiff1d(dev, result.get("test", []))              # never a test year
     return result
 
 
@@ -167,14 +168,15 @@ def prepare_data(cfg):
     mean, spread = lead_steps("mean", inputs), lead_steps("std", inputs)
     raw = lead_steps("mean", targets)
     raw_daily = forecast["mean"].sel(variable=targets).values
-    split = split_indices(init, cfg["splits"])
+    split = split_indices(init, {**cfg["splits"], "match": cfg["data"]["match_years"]})
     train = split["train"]
     india = np.load(cfg["paths"]["india_mask"])["india_weight"].astype(np.float32)
     india /= india.sum()
 
     truth, clim, recent, scale = observations(truth_daily, era5.time.values, init, raw.shape[1], step_days, cfg["experts"])
     if cfg["data"]["match_skill"]:
-        mix, a = match_skill(raw, truth, clim, init, cfg["data"]["fuxi_trained_until"], split["val"], india)
+        mix, a = match_skill(raw, truth, clim, init, cfg["data"]["fuxi_trained_until"], split["match"], india,
+                             cfg["data"]["match_noise"])
         own = np.stack([a[:, targets.index(v)] if v in targets else a.mean(axis=1) for v in inputs], axis=1)
         mean, raw_daily = mix(mean, own), mix(raw_daily, a.repeat(step_days, axis=0))
         print("skill matching, share of FuXi signal kept, weeks 1-6:", dict(zip(targets, weekly(a[None])[0].T.round(2).tolist())))

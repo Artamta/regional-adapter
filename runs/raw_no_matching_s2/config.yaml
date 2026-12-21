@@ -1,0 +1,79 @@
+name: raw_no_matching_s2
+paths:
+  forecasts:
+  - data/source/archive_india
+  - data/source/hindcast_india
+  era5: data/source/era5
+  india_mask: data/source/india_mask.npz
+  abc_baseline: data/source/abc_baseline
+  cache: data
+data:
+  inputs:
+  - tp
+  - t2m
+  - msl
+  - u850
+  - v850
+  - u500
+  - v500
+  - u250
+  - v250
+  targets:
+  - tp
+  - t2m
+  step_days: 7
+  match_skill: false
+  match_years:
+  - 2017
+  - 2018
+  match_noise: true
+  fuxi_trained_until: 2016
+splits:
+  train:
+  - 2002
+  - 2016
+  val:
+  - 2017
+  - 2018
+  test:
+  - 2019
+  - 2021
+  recent:
+  - 2022
+  - 2024
+  final:
+  - 2025
+  - 2026
+experts:
+  use:
+  - raw
+  clim_years: 20
+  clim_margin: 15
+  debias_years: 20
+  debias_margin: 35
+  lag_days: 7
+  shrink: 5
+  ridge: 10
+model:
+  members: shared
+  kind: unet
+  width: 16
+  layers: 2
+  heads: 4
+  dropout: 0.2
+  residual: true
+train:
+  loss: mse+crps
+  region: india
+  sample_members: 51
+  epochs: 40
+  patience: 8
+  lr: 0.0001
+  update_epochs: 0
+  update_from: 2017
+  update_lr: 0.0001
+  batch_size: 32
+  weight_decay: 0.05
+  seed: 2
+  networks: 1
+  device: cuda

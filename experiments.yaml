@@ -43,3 +43,30 @@ ensemble:                     # averages of several networks
   layers4_x5: model.layers=4 train.networks=5
   no_residual_x5: model.residual=false train.networks=5
   updated_x5: train.networks=5 train.update_epochs=2
+
+# Does it harm a corrector that FuXi has seen its training years? Three seeds each.
+# honest = the network learns only from 2017-2020, stops on 2021 and is compared on 2022-2024.
+leak_experts:
+  default_s1: train.seed=1
+  default_s2: train.seed=2
+  no_matching_s1: data.match_skill=false train.seed=1
+  no_matching_s2: data.match_skill=false train.seed=2
+  damped: data.match_noise=false
+  damped_s1: data.match_noise=false train.seed=1
+  damped_s2: data.match_noise=false train.seed=2
+  honest: splits.train=[2017,2020] splits.val=[2021,2021]
+  honest_s1: splits.train=[2017,2020] splits.val=[2021,2021] train.seed=1
+  honest_s2: splits.train=[2017,2020] splits.val=[2021,2021] train.seed=2
+
+leak_raw:                     # the same without experts: correct raw FuXi directly
+  raw_only_s1: experts.use=[raw] train.seed=1
+  raw_only_s2: experts.use=[raw] train.seed=2
+  raw_no_matching: experts.use=[raw] data.match_skill=false
+  raw_no_matching_s1: experts.use=[raw] data.match_skill=false train.seed=1
+  raw_no_matching_s2: experts.use=[raw] data.match_skill=false train.seed=2
+  raw_damped: experts.use=[raw] data.match_noise=false
+  raw_damped_s1: experts.use=[raw] data.match_noise=false train.seed=1
+  raw_damped_s2: experts.use=[raw] data.match_noise=false train.seed=2
+  raw_honest: experts.use=[raw] splits.train=[2017,2020] splits.val=[2021,2021]
+  raw_honest_s1: experts.use=[raw] splits.train=[2017,2020] splits.val=[2021,2021] train.seed=1
+  raw_honest_s2: experts.use=[raw] splits.train=[2017,2020] splits.val=[2021,2021] train.seed=2

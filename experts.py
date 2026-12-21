@@ -137,7 +137,7 @@ def compute_experts(raw_daily, truth, clim, recent, scale, init, step_days, cfg)
     return {"raw": raw, "debias": debiased, "lagged": lagged, "persistence": regressed, "climatology": clim}
 
 
-def match_skill(raw, truth, clim, init, seen_until, reference, weights):
+def match_skill(raw, truth, clim, init, seen_until, reference, weights, noise=True):
     """Make FuXi's training years as skilful as years it has never seen.
 
     FuXi was trained on ERA5 up to `seen_until`, so its forecasts for those years are
@@ -147,6 +147,7 @@ def match_skill(raw, truth, clim, init, seen_until, reference, weights):
         mixed anomaly = a * own anomaly + sqrt(1 - a^2) * other year's anomaly
 
     This keeps FuXi's climatology, variance and spatial patterns and only removes signal.
+    With noise=False the second term is left out, which only damps the forecast.
     `a` (one number per lead step and target) is the ratio of the anomaly correlation in the
     `reference` cases to that in the seen years.
 
@@ -175,7 +176,7 @@ def match_skill(raw, truth, clim, init, seen_until, reference, weights):
         result, a_ = field.copy(), factors[None, :, :, None, None].astype(np.float32)
         own = field[seen]
         slot = own.reshape(n_years, dates, *own.shape[1:]).mean(axis=0)[np.tile(np.arange(dates), n_years)]
-        result[seen] = slot + a_ * (own - slot) + np.sqrt(1 - a_**2) * (own[other.ravel()] - slot)
+        result[seen] = slot + a_ * (own - slot) + noise * np.sqrt(1 - a_**2) * (own[other.ravel()] - slot)
         return result
 
     return mix, a
