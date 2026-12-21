@@ -11,7 +11,8 @@ import xarray as xr
 import experts
 from calibrate import calibrate, cases_for, ensemble_crps, finished
 from data import load_config, load_data
-from evaluate import crps, run_config
+from evaluate import Events, crps, run_config
+from extremes import network_probability
 from model import build_model
 from train import Trainer
 
@@ -109,6 +110,23 @@ def test_calibration_sees_only_the_past(data):
         assert (before[:, :, :, 0] >= 0).all(), "negative rain"
 
 
+def test_extremes_see_only_the_past(cfg, data):
+    """Changing every event of the start dates since 2022 must not change the 2022 probabilities,
+    but it must change later ones. The limits come from splits.train only."""
+    cfg = copy.deepcopy(cfg)
+    cfg["extremes"].update(networks=1, epochs=2, width=8)
+    cases, _ = cases_for("dev", data)
+    year = data.init[cases].astype("datetime64[Y]").astype(int) + 1970
+    first, last = (np.flatnonzero(year == y)[:5] for y in (2022, 2024))
+    events = Events(cfg, data, cases)
+    run = lambda: network_probability(cfg, data, cases, np.concatenate([first, last]), events, cfg["train"]["device"])["hot"]
+    before = run()
+    events.happened = {name: torch.where(torch.from_numpy(year >= 2022)[:, None, None], 1 - y, y) for name, y in events.happened.items()}
+    after = run()
+    torch.testing.assert_close(before[:5], after[:5], atol=1e-3, rtol=0)
+    assert (before[5:] - after[5:]).abs().max() > 0.01
+
+
 def test_calibration_prefers_unseen_years(data):
     """Late start dates learn their spread only from years FuXi never saw, early ones still
     have a history."""
@@ -147,6 +165,7 @@ if __name__ == "__main__":
         (test_untrained_model_is_expert_average, (cfg, data)), (test_splits_do_not_overlap, (data,)),
         (test_yearly_update_sees_only_the_past, (cfg, data)), (test_crps_matches_definition, ()),
         (test_calibration_sees_only_the_past, (data,)), (test_calibration_prefers_unseen_years, (data,)),
+        (test_extremes_see_only_the_past, (cfg, data)),
     ]
     for check, arguments in checks:
         check(*arguments)

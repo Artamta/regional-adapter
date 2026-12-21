@@ -215,24 +215,30 @@ def predict_mean(run, cfg, data, cases):
     return result
 
 
-def main():
+def forecast_mean(names, split, options):
+    """Rescaled mean forecast of a run, or of the average of several runs joined by +.
+    Returns the settings and data of the last run, its cases, the rows of the split and the mean."""
     from evaluate import run_config
+    means = []
+    for run in names.split("+"):
+        cfg = {**run_config(Path(run)), "calibration": options}
+        data = load_data(cfg)
+        cases, rows = cases_for(split, data)
+        means.append(predict_mean(Path(run), cfg, data, cases))
+    return cfg, data, cases, rows, rescale(np.mean(means, axis=0), split, data, options)
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("runs", help="a run, or several joined by + to be averaged")
     parser.add_argument("--name", help="default: <run>_<source>")
     parser.add_argument("settings", nargs="*", help="such as calibration.source=fuxi")
     parser.add_argument("--split", default="dev", choices=["dev", "test", "final"])
     args = parser.parse_args()
-    runs, means = [Path(run) for run in args.runs.split("+")], []
-    options = load_config(args.settings)["calibration"]
-    for run in runs:
-        cfg = run_config(run)
-        data, device = load_data(cfg), cfg["train"]["device"]
-        cases, rows = cases_for(args.split, data)
-        means.append(predict_mean(run, cfg, data, cases))
-    mean = rescale(np.mean(means, axis=0), args.split, data, options)
-    crps = calibrated_crps(mean, args.split, data, options, device)
-    cfg.update(name=args.name or f"{runs[0].name}_{options['source']}", calibration=options, average_of=[run.name for run in runs])
+    options, runs = load_config(args.settings)["calibration"], [Path(run).name for run in args.runs.split("+")]
+    cfg, data, cases, rows, mean = forecast_mean(args.runs, args.split, options)
+    crps = calibrated_crps(mean, args.split, data, options, cfg["train"]["device"])
+    cfg.update(name=args.name or f"{runs[0]}_{options['source']}", average_of=runs)
     out = Path("runs") / cfg["name"]
     out.mkdir(exist_ok=True)
     (out / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
