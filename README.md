@@ -20,6 +20,7 @@ FuXi fields, recent weather ──> U-Net + transformer ─┘
 | `train.py` | training loop; writes `runs/<name>/` |
 | `evaluate.py` | scores against raw FuXi, the experts and ABC |
 | `ablations.sh` | the ablation set |
+| `plots.py` | every figure in `figures/` |
 | `tests.py` | no future leak, lead alignment, agreement with the stored ABC truth, split overlap |
 
 ## Use
@@ -53,6 +54,7 @@ Raw data is reached through links in `data/source/` (not in git), so no cluster 
 | `archive_india`, `hindcast_india` | one `YYYYMMDD.nc` per start date |
 | `era5` | yearly `pr_YYYY.nc`, `tas_YYYY.nc`, 1.5° |
 | `india_mask.npz` | `india_weight`, area of India in each cell |
+| `india.geojson` | state borders for the maps (optional) |
 | `abc_baseline` | stored ABC forecasts, `india_era5_<variable>_W<week>.npz` |
 
 Truth: ERA5 daily, 1979 to 2026-10-08. Lead day k is the day `start + k`.
@@ -78,6 +80,21 @@ Full tables: [validation](results_val.md), [test](results_test.md), [recent](res
    carry over to the test years.
 3. **The network does not yet add skill.** The default model equals the persistence expert it
    starts from; in two of three seeds the best epoch is 0.
+
+## Figures
+
+Drawn by `python plots.py`. "Our model" is `runs/default`.
+
+![Scores by lead week](figures/scores_by_week.png)
+![Bias maps](figures/bias_maps.png)
+![Gain over ABC](figures/gain_over_abc.png)
+![Example forecast](figures/example_week2_rain.png)
+![FuXi skill by year](figures/training_year_skill.png)
+![Ablations](figures/ablations.png)
+
+Skill matching uses one factor per lead week for both variables. For temperature that removes
+too much signal in most training years (blue line, right panel), so a factor per variable is the
+next thing to try.
 
 ## Caveats
 
