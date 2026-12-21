@@ -53,6 +53,7 @@ model:
   heads: 4
   dropout: 0.2
   residual: true              # add a learned correction on top of the expert mixture
+  margin: null                # the network sees the box around India plus this many cells (1.5 degrees each), null = all
   displacement: false         # also let the network move the expert maps by up to 3 cells
 
 train:

@@ -108,3 +108,14 @@ smoothing:                    # experts at several smoothing widths; the network
 final:                        # chosen on the development years, retrained with new seeds; the two are averaged
   final_unet: train.networks=5 train.seed=100 experts.smooth=[0,0.6,1,2] train.acc_weight=1
   final_fno: train.networks=5 train.seed=100 experts.smooth=[0,0.6,1,2] train.acc_weight=1 model.kind=fno
+
+input_box:                    # how far around India the network looks (0-39N, 60-99E is all we have)
+  see_cell: train.networks=3 train.seed=200 experts.smooth=[0,0.6,1,2] train.acc_weight=1 model.kind=mlp
+  see_india: train.networks=3 train.seed=200 experts.smooth=[0,0.6,1,2] train.acc_weight=1 model.margin=0
+  see_india_plus2: train.networks=3 train.seed=200 experts.smooth=[0,0.6,1,2] train.acc_weight=1 model.margin=2
+  see_all: train.networks=3 train.seed=200 experts.smooth=[0,0.6,1,2] train.acc_weight=1
+
+input_variables:              # compare with see_all, which has all nine
+  vars_tp_t2m: train.networks=3 train.seed=200 experts.smooth=[0,0.6,1,2] train.acc_weight=1 data.inputs=[tp,t2m]
+  vars_msl: train.networks=3 train.seed=200 experts.smooth=[0,0.6,1,2] train.acc_weight=1 data.inputs=[tp,t2m,msl]
+  vars_wind850: train.networks=3 train.seed=200 experts.smooth=[0,0.6,1,2] train.acc_weight=1 data.inputs=[tp,t2m,u850,v850]

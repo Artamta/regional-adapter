@@ -9,6 +9,7 @@ The last layer starts at zero, so an untrained model is the plain average of the
 with FuXi's own spread. Predictions are weekly; daily steps are averaged at the end.
 """
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -160,8 +161,9 @@ def no_negative_rain(members, floor):
 
 class Adapter(nn.Module):
     def __init__(self, channels, steps, experts, targets, grid, kind, width, layers, heads, dropout, residual, members,
-                 displacement=False):
+                 displacement=False, seen=None):
         super().__init__()
+        self.register_buffer("seen", seen, persistent=False)           # 1 where the network may look, None = everywhere
         self.displacement, extra = displacement, 4 if displacement else 2
         self.experts, self.targets, self.residual, self.members = experts, targets, residual, members
         self.kind = kind
@@ -180,6 +182,8 @@ class Adapter(nn.Module):
         floor      [B, 6, V, H, W]      lowest possible value (no negative rain)
         returns    [B, M, 6, V, H, W]   corrected weekly members; M = 1 if members = none
         """
+        if self.seen is not None:
+            x = x * self.seen
         batch, steps, _, height, width = x.shape
         count = deviation.shape[1]
         if self.members == "each":                  # the network sees every member separately
@@ -203,8 +207,19 @@ class Adapter(nn.Module):
         return no_negative_rain(result, floor[:, None])
 
 
+def input_box(india, margin):
+    """1 inside the box around India plus `margin` cells on every side. [H, W]"""
+    rows, columns = (torch.from_numpy(np.flatnonzero((india > 0).any(axis=a))) for a in (1, 0))
+    seen = torch.zeros(india.shape)
+    seen[max(rows[0] - margin, 0) : rows[-1] + margin + 1, max(columns[0] - margin, 0) : columns[-1] + margin + 1] = 1
+    return seen
+
+
 def build_model(cfg, data):
+    options = dict(cfg["model"])
+    margin = options.pop("margin", None)
     return Adapter(
+        seen=None if margin is None else input_box(data.india, margin),
         channels=len(data.channels), steps=data.x.shape[1], experts=data.experts.shape[2],
-        targets=len(data.targets), grid=data.x.shape[-2:], **cfg["model"],
+        targets=len(data.targets), grid=data.x.shape[-2:], **options,
     )
