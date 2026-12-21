@@ -14,6 +14,7 @@ Step s covers the days  init + s*step_days + 1  ...  init + (s+1)*step_days.
 """
 
 import numpy as np
+from scipy.ndimage import gaussian_filter
 import torch
 
 DAY = np.timedelta64(1, "D")
@@ -180,6 +181,12 @@ def match_skill(raw, truth, clim, init, seen_until, reference, weights, noise=Tr
         return result
 
     return mix, a
+
+
+def smooth(field, width):
+    """Gaussian smoothing over the last two axes; `width` in grid cells. The experts correct every
+    cell on its own, so their maps carry noise that a little smoothing removes."""
+    return gaussian_filter(field, (0,) * (field.ndim - 2) + (width, width), mode="nearest") if width else field
 
 
 def extend_climatology(clim_daily, days):

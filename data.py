@@ -13,7 +13,7 @@ import torch
 import xarray as xr
 import yaml
 
-from experts import DAY, compute_experts, match_skill, observations
+from experts import DAY, compute_experts, match_skill, observations, smooth
 
 VARIABLES = ["tp", "t2m", "msl", "u850", "v850", "u500", "v500", "u250", "v250"]
 ERA5_FILES = {"tp": "pr", "t2m": "tas"}
@@ -135,6 +135,42 @@ def split_indices(init, splits):
     return result
 
 
+def read_abc(cfg, targets, grid, index):
+    """The full ABC baseline on our grid (NaN outside India). [len(index), 6, V, H, W]"""
+    field = np.full((len(index), 6, len(targets), *grid), np.nan, np.float32)
+    for v, name in enumerate(targets):
+        for week in range(6):
+            stored = np.load(Path(cfg["paths"]["abc_baseline"]) / f"india_era5_{name}_W{week + 1}.npz")
+            values = stored["pred__abc"][index] / (7 if name == "tp" else 1)      # stored as mm/week
+            field[:, week, v][:, stored["lat_index"], stored["lon_index"]] = values
+    return field
+
+
+def wind_features(field, inputs, lat, names):
+    """Derived from the forecast winds [N, S, V, H, W]: vorticity850, divergence850,
+    divergence250 (1/s x 1e5, without the small curvature term) and shear = u850 - u250 (m/s),
+    a monsoon strength index."""
+    wind = lambda name: field[:, :, inputs.index(name)]
+    metres = 1.5 * 111195.0                                  # grid step; latitude falls with the row
+    along = lambda a: np.gradient(a, metres, axis=-1) / np.cos(np.deg2rad(lat))[:, None]
+    north = lambda a: -np.gradient(a, metres, axis=-2)
+    formulas = {
+        "vorticity850": lambda: 1e5 * (along(wind("v850")) - north(wind("u850"))),
+        "divergence850": lambda: 1e5 * (along(wind("u850")) + north(wind("v850"))),
+        "divergence250": lambda: 1e5 * (along(wind("u250")) + north(wind("v250"))),
+        "shear": lambda: wind("u850") - wind("u250"),
+    }
+    return np.stack([formulas[name]() for name in names], axis=2).astype(np.float32)
+
+
+def remove_season(field, init, train):
+    """Subtract FuXi's own mean seasonal cycle, per lead step and cell, fitted on `train`."""
+    angle = 2 * np.pi * ((init - np.datetime64("2000-01-01")) / DAY) / 365.25
+    waves = np.stack([np.ones(len(init))] + [f(k * angle) for k in (1, 2, 3) for f in (np.sin, np.cos)], axis=1).astype(np.float32)
+    flat = field.reshape(len(init), -1)
+    return (flat - waves @ (np.linalg.pinv(waves[train]) @ flat[train])).reshape(field.shape)
+
+
 def load_data(cfg):
     """Model-ready arrays. The result is saved in the cache, so a second call with the
     same settings and the same code is fast."""
@@ -181,6 +217,9 @@ def prepare_data(cfg):
         mean, raw_daily = mix(mean, own), mix(raw_daily, a.repeat(step_days, axis=0))
         print("skill matching, share of FuXi signal kept, weeks 1-6:", dict(zip(targets, weekly(a[None])[0].T.round(2).tolist())))
     forecasts = compute_experts(raw_daily, truth, clim, recent, scale, init, step_days, cfg["experts"])
+    if "abc" in cfg["experts"]["use"]:                       # weekly and only over India
+        abc = read_abc(cfg, targets, raw.shape[-2:], np.arange(len(init)))
+        forecasts["abc"] = np.where(np.isfinite(abc), abc, forecasts["debias"])
 
     anomaly = truth - clim
     scale = anomaly[train].std(axis=(0, 1))
@@ -197,13 +236,17 @@ def prepare_data(cfg):
     angle = 2 * np.pi * ((target_day - np.datetime64("2000-01-01")) / DAY) / 365.25
     grid_lat, grid_lon = np.meshgrid(np.linspace(-1, 1, height), np.linspace(-1, 1, width), indexing="ij")
 
+    seasonal = (lambda field: remove_season(field, init, train)) if cfg["data"]["anomalies"] else (lambda field: field)
     parts, channels = [], []
 
     def add(field, names):
         parts.append(np.broadcast_to(field, (n, steps, len(names), height, width)).astype(np.float32))
         channels.extend(names)
 
-    add(standardise(mean), [f"{v} mean" for v in inputs])
+    add(standardise(seasonal(mean)), [f"{v} mean" for v in inputs])
+    if cfg["data"]["wind_features"]:
+        names = cfg["data"]["wind_features"]
+        add(standardise(seasonal(wind_features(mean, inputs, lat, names))), names)
     add(standardise(spread), [f"{v} spread" for v in inputs])
     for name, field in forecasts.items():
         if name == "climatology":
@@ -225,7 +268,8 @@ def prepare_data(cfg):
         rain = targets.index("tp")
         floor[:, :, rain] = weekly(-clim / scale)[:, :, rain]
 
-    stacked = np.stack([(forecasts[e] - clim) / scale for e in cfg["experts"]["use"]], axis=2)
+    stacked = np.stack([smooth((forecasts[e] - clim) / scale, width)
+                        for width in cfg["experts"]["smooth"] for e in cfg["experts"]["use"]], axis=2)
     area = np.cos(np.deg2rad(lat))[:, None] * np.ones(width)
     return Data(
         init=init,

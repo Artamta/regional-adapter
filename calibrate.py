@@ -2,8 +2,10 @@
 
     python calibrate.py runs/updated_x5                  -> runs/updated_x5_errors/prediction.npz
     python calibrate.py runs/updated_x5 calibration.source=fuxi --split dev
+    python calibrate.py runs/final_unet+runs/final_fno --name final      the average of two runs
 
-The mean is not changed, so RMSE and ACC stay the same. Two sources of spread:
+First the anomalies of the mean are rescaled: one factor per week and variable, the one that
+gave the lowest squared error in the past (`rescale`). Then the spread. Two sources:
 
     errors   mean + the forecast's own past errors in the same season (no fitted number)
     fuxi     mean + FuXi's members, widened by one factor per week and variable: the
@@ -132,6 +134,35 @@ def calibrate(mean, members, truth, init, rows, weights, rain, options, device="
     return add_spread(mean[rows], shape, rain)
 
 
+def rescale(mean, split, data, options):
+    """Multiply the anomalies of `mean` [N, 6, V, H, W], the cases of `cases_for(split, data)`,
+    by the best factor of the finished forecasts since `unseen_since`. `options["rescale"]`
+    pseudo-cases pull the factor to 1; 0 switches this off."""
+    prior = options["rescale"]
+    if not prior:
+        return mean
+    cases, _ = cases_for(split, data)
+    init, cells = data.init[cases], data.india > 0
+    clim, truth = weekly(data.clim[cases]), weekly(data.truth[cases])
+    forecast, observed = (mean - clim)[..., cells], (truth - clim)[..., cells]
+    known = np.isfinite(forecast * observed).all(axis=-1)                       # [N, 6, V]
+    product = np.where(known, np.nan_to_num(forecast * observed) @ data.india[cells], 0)
+    square = np.where(known, np.nan_to_num(forecast**2) @ data.india[cells], 0)
+    unseen = init >= np.datetime64(f"{options['unseen_since']}-01-01")
+    factor = np.ones((len(cases), 6, mean.shape[2]), np.float32)
+    for week in range(6):
+        over = (init[None] + 7 * (week + 1) * DAY <= init[:, None]) & unseen    # [now, past]
+        count = over @ known[:, week].astype(float)
+        typical = over @ square[:, week] / np.maximum(count, 1)
+        fitted = (over @ product[:, week] + prior * typical) / np.maximum(over @ square[:, week] + prior * typical, 1e-9)
+        factor[:, week] = np.where(count > 0, fitted, 1)
+    result = clim + factor[..., None, None] * (mean - clim)
+    if "tp" in data.targets:
+        rain = data.targets.index("tp")
+        result[:, :, rain] = np.maximum(result[:, :, rain], 0)
+    return result.astype(np.float32)
+
+
 def cases_for(split, data):
     """Start dates that may be used to calibrate a split, and the rows of the split in them.
     The test and final years are left out as long as only development years are scored."""
@@ -187,18 +218,22 @@ def predict_mean(run, cfg, data, cases):
 def main():
     from evaluate import run_config
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run", type=Path)
+    parser.add_argument("runs", help="a run, or several joined by + to be averaged")
+    parser.add_argument("--name", help="default: <run>_<source>")
     parser.add_argument("settings", nargs="*", help="such as calibration.source=fuxi")
     parser.add_argument("--split", default="dev", choices=["dev", "test", "final"])
     args = parser.parse_args()
-    cfg = run_config(args.run)
-    cfg["calibration"] = load_config(args.settings)["calibration"]
-    data, device = load_data(cfg), cfg["train"]["device"]
-    cases, rows = cases_for(args.split, data)
-    mean = predict_mean(args.run, cfg, data, cases)
-    crps = calibrated_crps(mean, args.split, data, cfg["calibration"], device)
-    cfg["name"] = f"{args.run.name}_{cfg['calibration']['source']}"
-    out = args.run.with_name(cfg["name"])
+    runs, means = [Path(run) for run in args.runs.split("+")], []
+    options = load_config(args.settings)["calibration"]
+    for run in runs:
+        cfg = run_config(run)
+        data, device = load_data(cfg), cfg["train"]["device"]
+        cases, rows = cases_for(args.split, data)
+        means.append(predict_mean(run, cfg, data, cases))
+    mean = rescale(np.mean(means, axis=0), args.split, data, options)
+    crps = calibrated_crps(mean, args.split, data, options, device)
+    cfg.update(name=args.name or f"{runs[0].name}_{options['source']}", calibration=options, average_of=[run.name for run in runs])
+    out = Path("runs") / cfg["name"]
     out.mkdir(exist_ok=True)
     (out / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
     np.savez(out / "prediction.npz", index=cases[rows], mean=mean[rows], crps=crps)

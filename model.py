@@ -71,6 +71,42 @@ class UNet(nn.Module):
         return self.decoder1(torch.cat([F.interpolate(h, skip1.shape[-2:], mode="bilinear"), skip1], dim=1))
 
 
+class SpectralLayer(nn.Module):
+    """Learned weights for the longest waves in lead time, latitude and longitude."""
+
+    def __init__(self, width, dropout, times, waves):
+        super().__init__()
+        self.times, self.waves = times, waves
+        self.weight = nn.Parameter(torch.randn(width, width, times, 2 * waves, waves, 2) / width)
+        self.local = nn.Conv3d(width, width, 1)
+        self.mix = nn.Sequential(nn.GroupNorm(8, width), nn.GELU(), nn.Conv3d(width, width, 1), nn.Dropout3d(dropout))
+
+    def forward(self, h):
+        spectrum = torch.fft.rfftn(h, dim=(-3, -2, -1), norm="ortho")
+        rows = torch.arange(-self.waves, self.waves, device=h.device) % spectrum.shape[-2]
+        kept = torch.einsum("bithw,iothw->bothw", spectrum[..., : self.times, :, :][..., rows, : self.waves],
+                            torch.view_as_complex(self.weight))
+        result = torch.zeros_like(spectrum)
+        result[..., : self.times, rows[:, None], torch.arange(self.waves, device=h.device)] = kept
+        return h + self.mix(torch.fft.irfftn(result, h.shape[-3:], dim=(-3, -2, -1), norm="ortho") + self.local(h))
+
+
+class FNO(nn.Module):
+    """Fourier neural operator over (lead step, lat, lon). The box is not periodic, so it is
+    padded before the transform."""
+
+    def __init__(self, width, layers, dropout, steps, grid, waves=8, pad=5):
+        super().__init__()
+        self.steps, self.pad = steps, pad
+        self.layers = nn.Sequential(*[SpectralLayer(width, dropout, min(steps, 6), waves) for _ in range(layers)])
+
+    def forward(self, h):
+        volume = h.unflatten(0, (-1, self.steps)).transpose(1, 2)                       # [B, C, S, H, W]
+        padded = F.pad(volume, (0, self.pad, 0, self.pad, 0, self.steps), mode="replicate")
+        out = self.layers(padded)[:, :, : self.steps, : h.shape[-2], : h.shape[-1]]
+        return out.transpose(1, 2).flatten(0, 1)
+
+
 class ViT(nn.Module):
     """Transformer only, on 3 x 3 patches."""
 
@@ -89,12 +125,26 @@ def build_body(kind, width, layers, heads, dropout, steps, grid):
         return UNet(width, layers, heads, dropout, steps, grid)
     if kind == "vit":
         return ViT(width, layers, heads, dropout, steps, grid)
+    if kind == "fno":
+        return FNO(width, layers, dropout, steps, grid)
     if kind in ("cnn", "mlp"):                      # mlp: every cell on its own
         kernel = 3 if kind == "cnn" else 1
         return nn.Sequential(*[ConvBlock(width, width, dropout, kernel) for _ in range(2)])
     if kind == "global":                            # weights depend on lead step and variable only
         return nn.Identity()
     raise ValueError(f"unknown model.kind: {kind}")
+
+
+def displace(field, shift):
+    """Move the maps of `field` [B, S, V, H, W] by `shift` [B, S, V, 2, H, W] grid cells
+    (east, south; at most 3): the value at a cell is read from the shifted place."""
+    height, width = field.shape[-2:]
+    rows, columns = torch.meshgrid(
+        torch.linspace(-1, 1, height, device=field.device), torch.linspace(-1, 1, width, device=field.device), indexing="ij")
+    cells = 3 * torch.tanh(shift.flatten(0, 2) / 3)
+    grid = torch.stack([columns + cells[:, 0] * 2 / (width - 1), rows + cells[:, 1] * 2 / (height - 1)], dim=-1)
+    moved = F.grid_sample(field.flatten(0, 2)[:, None], grid, padding_mode="border", align_corners=True)
+    return moved.reshape(field.shape)
 
 
 def no_negative_rain(members, floor):
@@ -109,14 +159,16 @@ def no_negative_rain(members, floor):
 
 
 class Adapter(nn.Module):
-    def __init__(self, channels, steps, experts, targets, grid, kind, width, layers, heads, dropout, residual, members):
+    def __init__(self, channels, steps, experts, targets, grid, kind, width, layers, heads, dropout, residual, members,
+                 displacement=False):
         super().__init__()
+        self.displacement, extra = displacement, 4 if displacement else 2
         self.experts, self.targets, self.residual, self.members = experts, targets, residual, members
         self.kind = kind
         self.step_embedding = nn.Parameter(0.1 * torch.randn(steps, width, 1, 1))
         self.stem = nn.Conv2d(channels + (targets if members == "each" else 0), width, 1)
         self.body = build_body(kind, width, layers, heads, dropout, steps, grid)
-        self.head = nn.Conv2d(width, (experts + 2) * targets, 1)
+        self.head = nn.Conv2d(width, (experts + extra) * targets, 1)
         nn.init.zeros_(self.head.weight)
         nn.init.zeros_(self.head.bias)
 
@@ -134,10 +186,14 @@ class Adapter(nn.Module):
             own = deviation.repeat_interleave(steps // 6, dim=2)
             x = torch.cat([x[:, None].expand(-1, count, *x.shape[1:]), own], dim=3).flatten(0, 1)
         h = self.stem(x.flatten(0, 1)) * (self.kind != "global") + self.step_embedding.repeat(len(x), 1, 1, 1)
-        out = self.head(self.body(h)).reshape(batch, -1, steps, self.experts + 2, self.targets, height, width)
+        out = self.head(self.body(h)).reshape(batch, -1, steps, self.head.out_channels // self.targets, self.targets, height, width)
+        if self.displacement:
+            out, shift = out[:, :, :, :-2], out[:, :, :, -2:]
 
         weights = out[:, :, :, :-2].softmax(dim=3)
         centre = (weights * experts[:, None]).sum(dim=3)
+        if self.displacement:
+            centre = displace(centre.flatten(0, 1), shift.flatten(0, 1).transpose(2, 3)).reshape(centre.shape)
         if self.residual:
             centre = centre + out[:, :, :, -2]
         weekly = lambda a: a.unflatten(2, (6, steps // 6)).mean(dim=3)

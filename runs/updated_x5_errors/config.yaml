@@ -23,6 +23,10 @@ data:
   - t2m
   step_days: 7
   match_skill: true
+  match_years:
+  - 2017
+  - 2018
+  match_noise: true
   fuxi_trained_until: 2016
 splits:
   train:
@@ -78,5 +82,6 @@ train:
 calibration:
   source: errors
   years: 20
+  unseen_since: 2017
   margin: 45
   members: 51

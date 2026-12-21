@@ -71,3 +71,40 @@ leak_raw:                     # the same without experts: correct raw FuXi direc
   raw_honest: experts.use=[raw] splits.train=[2017,2020] splits.val=[2021,2021]
   raw_honest_s1: experts.use=[raw] splits.train=[2017,2020] splits.val=[2021,2021] train.seed=1
   raw_honest_s2: experts.use=[raw] splits.train=[2017,2020] splits.val=[2021,2021] train.seed=2
+
+# Do winds help, and can the network start from ABC or aim at the correlation? Three networks
+# each; base and base_b differ only in the seeds, so their difference is noise.
+signals:
+  base: train.networks=3
+  base_b: train.networks=3 train.seed=10
+  acc_loss: train.networks=3 train.acc_weight=0.3
+  acc_loss_strong: train.networks=3 train.acc_weight=1
+  only_targets: train.networks=3 data.inputs=[tp,t2m]
+  no_wind: train.networks=3 data.inputs=[tp,t2m,msl]
+  low_wind: train.networks=3 data.inputs=[tp,t2m,msl,u850,v850]
+  anomalies: train.networks=3 data.anomalies=true
+  wind_features: train.networks=3 data.wind_features=[vorticity850,divergence850,divergence250,shear]
+  wind_anomalies: train.networks=3 data.anomalies=true data.wind_features=[vorticity850,divergence850,divergence250,shear]
+  abc_expert: train.networks=3 experts.use=[debias,lagged,persistence,abc]
+  abc_persistence: train.networks=3 experts.use=[persistence,abc]
+
+operator:                     # Fourier neural operator, and maps that can be moved
+  fno: train.networks=3 model.kind=fno
+  fno_deep: train.networks=3 model.kind=fno model.layers=4 model.width=24
+  displacement: train.networks=3 model.displacement=true
+  fno_displacement: train.networks=3 model.kind=fno model.displacement=true
+  fno_wind: train.networks=3 model.kind=fno model.displacement=true data.wind_features=[vorticity850,divergence850,divergence250,shear]
+
+smoothing:                    # experts at several smoothing widths; the network picks the mix
+  smooth: train.networks=3 experts.smooth=[0,0.6,1]
+  smooth_b: train.networks=3 experts.smooth=[0,0.6,1] train.seed=10
+  smooth_acc: train.networks=3 experts.smooth=[0,0.6,1] train.acc_weight=1
+  smooth_acc_fno: train.networks=3 experts.smooth=[0,0.6,1] train.acc_weight=1 model.kind=fno
+  smooth_wide: train.networks=3 experts.smooth=[0,0.6,1,2] train.acc_weight=1
+  smooth_only: train.networks=3 experts.smooth=[0.6] train.acc_weight=1
+  smooth_abc: train.networks=3 experts.smooth=[0,0.6,1] train.acc_weight=1 experts.use=[debias,lagged,persistence,abc]
+  smooth_persistence: train.networks=3 experts.smooth=[0,0.6,1] train.acc_weight=1 experts.use=[persistence]
+
+final:                        # chosen on the development years, retrained with new seeds; the two are averaged
+  final_unet: train.networks=5 train.seed=100 experts.smooth=[0,0.6,1,2] train.acc_weight=1
+  final_fno: train.networks=5 train.seed=100 experts.smooth=[0,0.6,1,2] train.acc_weight=1 model.kind=fno

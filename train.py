@@ -41,6 +41,7 @@ class Loss:
         scale = torch.from_numpy(data.scale).float()
         typical = (scale**2 * area).sum(dim=(1, 2), keepdim=True).sqrt()
         self.area, self.scale, self.kind = area.to(device), (scale / typical).to(device), cfg["loss"]
+        self.acc_weight = cfg["acc_weight"]
 
     def __call__(self, members, target):
         members, target = members * self.scale, target * self.scale
@@ -54,7 +55,15 @@ class Loss:
             pointwise = torch.nn.functional.huber_loss(members.mean(dim=1), target, reduction="none")
         else:
             raise ValueError(f"unknown loss: {self.kind}")
-        return (pointwise * self.area).sum(dim=(-2, -1)).mean()
+        loss = (pointwise * self.area).sum(dim=(-2, -1)).mean()
+        if self.acc_weight:
+            loss = loss + self.acc_weight * (1 - self.pattern_correlation(members.mean(dim=1), target)).mean()
+        return loss
+
+    def pattern_correlation(self, mean, target):
+        """Anomaly correlation over the map, as in evaluate.py. [B, 6, V]"""
+        total = lambda a: (a * self.area).sum(dim=(-2, -1))
+        return total(mean * target) / (total(mean**2) * total(target**2) + 1e-8).sqrt()
 
 
 class Trainer:

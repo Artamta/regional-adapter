@@ -15,8 +15,10 @@ paths:
 data:
   inputs: [tp, t2m, msl, u850, v850, u500, v500, u250, v250]   # forecast variables the model sees
   targets: [tp, t2m]          # variables it corrects
+  anomalies: false            # remove FuXi's own seasonal cycle from the input fields
+  wind_features: []           # any of vorticity850, divergence850, divergence250, shear
   step_days: 7                # 7 = weekly means (6 steps), 1 = daily (42 steps). Scores are always weekly.
-  match_skill: true           # remove the unrealistic skill of FuXi's own training years (experts.py)
+  match_skill: false          # remove the unrealistic skill of FuXi's own training years (experts.py)
   match_years: [2017, 2018]   # honest years that show FuXi's real skill
   match_noise: true           # refill the removed variance with another year's forecast; false only damps
   fuxi_trained_until: 2016
@@ -30,7 +32,8 @@ splits:                       # start-date years, inclusive
 
 experts:                      # rolling corrections, see experts.py
   use: [debias, lagged, persistence]   # what the model starts from. Several are mixed with learned weights:
-                              # any of raw, debias, lagged, persistence, climatology
+                              # any of raw, debias, lagged, persistence, climatology, abc (the full baseline)
+  smooth: [0]                 # offer every expert at these smoothing widths, in grid cells
   clim_years: 20
   clim_margin: 15             # days either side of the target date
   debias_years: 20
@@ -43,22 +46,24 @@ model:
   members: shared             # none   : correct the ensemble mean only
                               # shared : one correction and spread factor for all 51 members
                               # each   : the network sees and corrects every member separately
-  kind: unet                  # unet | vit | cnn | mlp | global
+  kind: unet                  # unet | vit | fno | cnn | mlp | global
                               # mlp: every cell on its own. global: only one weight per week and variable
   width: 16                   # channels at full resolution
-  layers: 2                   # transformer layers (unet: in latent space, 0 = none)
+  layers: 2                   # transformer layers (unet: in latent space, 0 = none) or fno layers
   heads: 4
   dropout: 0.2
   residual: true              # add a learned correction on top of the expert mixture
+  displacement: false         # also let the network move the expert maps by up to 3 cells
 
 train:
   loss: mse+crps              # crps | mse+crps (both need members) | mse | huber (on the ensemble mean)
+  acc_weight: 0               # adds acc_weight x (1 - anomaly correlation of the map) to the loss
   region: india               # india | box : where the loss is computed
   sample_members: 51          # random members per training step
   epochs: 40                  # on splits.train, keeping the best validation epoch
   patience: 8
   lr: 1.0e-4
-  update_epochs: 0            # each January from 2018 on: extra epochs on all earlier years from
+  update_epochs: 2            # each January from 2018 on: extra epochs on all earlier years from
   update_from: 2017           # `update_from` on, as ABC does. 0 = frozen after training
   update_lr: 1.0e-4
   batch_size: 32
@@ -67,7 +72,8 @@ train:
   networks: 1                 # train this many networks (seed, seed+1, ..) and average them
   device: cuda
 
-calibration:                  # spread around the forecast mean, for any model and for ABC (calibrate.py)
+calibration:                  # size of the anomalies and spread, for any model and for ABC (calibrate.py)
+  rescale: 100                # pseudo-cases pulling the factor of the anomalies to 1, 0 = off
   source: errors              # errors: the forecast's own past errors. fuxi: FuXi's members, widened
   years: 20                   # how far back the finished forecasts go
   unseen_since: 2017          # first year FuXi was not trained on; earlier errors are too small

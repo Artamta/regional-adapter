@@ -12,21 +12,15 @@ import pandas as pd
 import yaml
 
 from calibrate import calibrated_crps, cases_for
-from data import load_config, load_data, weekly
+from data import load_config, load_data, read_abc, weekly
 
 UNITS = {"tp": "mm/day", "t2m": "K"}
 METRICS = ["rmse", "crps", "cell_bias", "acc"]
 
 
 def load_abc(cfg, data, index):
-    """The full ABC baseline on our grid (NaN outside India). [len(index), 6, V, H, W]"""
-    field = np.full((len(index), 6, *data.truth.shape[2:]), np.nan, np.float32)
-    for v, name in enumerate(data.targets):
-        for week in range(6):
-            stored = np.load(Path(cfg["paths"]["abc_baseline"]) / f"india_era5_{name}_W{week + 1}.npz")
-            values = stored["pred__abc"][index] / (7 if name == "tp" else 1)      # stored as mm/week
-            field[:, week, v][:, stored["lat_index"], stored["lon_index"]] = values
-    return field
+    """The ABC baseline for start dates `index`, NaN outside India. [len(index), 6, V, H, W]"""
+    return read_abc(cfg, data.targets, data.truth.shape[-2:], index)
 
 
 def crps(members, truth):
