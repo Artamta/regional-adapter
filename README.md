@@ -128,6 +128,8 @@ independent events of each kind. The development gains come after about 80 varia
 
 **These still show the earlier model `updated_x5` against ABC as published**, not the final model.
 
+Figures of the final model, at slide size: `figures/meeting/` (`python figures/meeting/draw.py`).
+
     python plots.py runs/updated_x5 --split test                     # all figures, about a minute
     python plots.py runs/updated_x5 --split test --only bias_maps    # one figure, a few seconds
 
