@@ -5,10 +5,12 @@ Corrects FuXi-S2S subseasonal forecasts (weeks 1-6) over India for rainfall (`tp
 
 ```
 FuXi ensemble mean ──> rolling experts ───────────────────┐
-                       (debias, lagged, persistence)      ├─> weighted mix + residual = centre
+                       (debias, lagged, persistence,
+                        each at several smoothings)        ├─> weighted mix + residual = centre
 FuXi fields, recent weather ──> U-Net + transformer ──────┤
-                                                          └─> spread factor
-corrected member = centre + spread factor x (FuXi member - FuXi mean)
+                       or neural operator                 └─> spread factor (training only)
+forecast = centre, rescaled on finished forecasts
+members  = forecast + its own past errors in the same season, from years FuXi never saw
 ```
 
 ## Files
@@ -18,11 +20,13 @@ corrected member = centre + spread factor x (FuXi member - FuXi mean)
 | `config.yaml` | every path and setting |
 | `experiments.yaml` | the ablations, as short lists of changed settings |
 | `data.py` | raw files -> cache -> model-ready arrays, splits |
-| `experts.py` | rolling corrections (Debias, lagged average, Persistence, climatology); skill matching |
-| `model.py` | the network: `unet`, `vit`, `cnn`, `mlp` or `global` |
+| `experts.py` | rolling corrections (Debias, lagged average, Persistence, climatology); smoothing; skill matching |
+| `model.py` | the network: `unet`, `fno` (neural operator), `vit`, `cnn`, `mlp` or `global` |
+| `calibrate.py` | averages runs, rescales the anomalies, makes the members from past errors |
 | `train.py` | training, yearly updates, forecasts; writes `runs/<name>/` |
 | `evaluate.py` | scores against raw FuXi, the experts and ABC; confidence intervals |
 | `extremes.py` | probabilities of heavy-rain, dry, hot and cold weeks |
+| `leak.py` | calibration on years FuXi has seen against years it has not |
 | `plots.py` | every figure in `figures/` |
 | `tests.py` | no future leak, lead alignment, agreement with the stored ABC truth, CRPS, splits |
 
@@ -34,13 +38,14 @@ python tests.py
 python train.py name=my_run model.width=32       # override any setting of config.yaml
 python train.py experiments.yaml architecture    # a group of experiments
 python evaluate.py                               # all runs in one table -> results_dev.md
-python evaluate.py runs/my_run --split test      # final model only
+python calibrate.py runs/a+runs/b --name both    # average two runs and calibrate
+python evaluate.py runs/both --split dev         # with intervals; --split test for the final model only
 ```
 
 `runs/<name>/` holds `config.yaml`, `log.csv`, `loss.png` and `scores_*.csv`; `model.pt` and
 `prediction.npz` stay out of git. Prepared arrays are saved as `data/prepared-*.pt` (about 7 GB for each
 data setting, more for daily input); delete them freely, they are rebuilt in about 40 seconds.
-Needs torch, xarray, zarr 3, netCDF4, pandas, pyyaml, matplotlib.
+Needs torch, scipy, xarray, zarr 3, netCDF4, pandas, pyyaml, matplotlib.
 
 ## Data
 
@@ -68,53 +73,60 @@ Model choices use the development years, validation + recent. The final years ar
 
 ## Results
 
-Final model: `updated_x5`, five averaged networks that are updated every January on the finished
-years since 2017. It was the best of 31 runs on the development years, which then still included
-2025-2026. Gain over ABC (Mouatadid
-et al. 2023), same dates and cells, positive is better:
+Reference: **ABC_strong**, which is ABC (Mouatadid et al. 2023) lightly smoothed, rescaled and with its own
+past errors as members (`evaluate.strong_abc`). ABC as published is too close to climatology in weeks 1-2,
+which made earlier versions of this model look better than they were.
+
+Final model: the average of `final_unet` and `final_fno` (five networks each), rescaled, with its own past
+errors as members. The recipe was chosen on the development years, retrained with new seeds, frozen in a
+commit and then scored once on 2019-2021. Gain over ABC_strong, 95% intervals, bold: excludes zero.
 
 | | tp W1-2 | tp W3-6 | t2m W1-2 | t2m W3-6 |
 |---|---|---|---|---|
-| RMSE, development years | +4.1% | +0.3% | +12.1% | +4.7% |
-| **RMSE, test 2019-2021** | **+3.2%** | -0.3% | **+6.3%** | -0.6% |
-| 95% interval, test | 2.5 to 4.0 | -0.7 to 0.1 | 3.6 to 8.9 | -3.8 to 2.6 |
-| CRPS, test | +12.2% | +0.6% | +12.9% | +1.3% |
-| CRPS of ABC with a tuned spread, test | +12.4% | +1.7% | +16.9% | +1.6% |
+| RMSE %, development | **+1.5** [0.8, 2.1] | **+0.6** [0.0, 1.2] | **+7.8** [5.7, 10.0] | **+4.1** [2.4, 5.9] |
+| RMSE %, **test** | +0.6 [-0.2, 1.3] | +0.1 [-0.4, 0.6] | +2.0 [-0.7, 4.7] | +1.6 [-0.7, 3.9] |
+| ACC x100, development | **+1.3** [0.7, 1.9] | **+5.0** [2.9, 7.4] | **+2.8** [2.0, 3.5] | **+7.1** [4.0, 10.4] |
+| ACC x100, **test** | -0.1 [-1.3, 1.1] | -0.9 [-4.3, 2.4] | +1.1 [-0.3, 2.4] | -0.8 [-5.0, 3.3] |
+| CRPS %, development | +0.9 [0.0, 1.7] | 0.0 [-0.9, 0.7] | **+8.3** [5.9, 10.8] | **+4.8** [2.8, 6.8] |
+| CRPS %, **test** | -0.5 [-2.0, 0.6] | **-1.0** [-1.9, -0.2] | +2.2 [-1.0, 5.4] | +2.0 [-0.7, 4.8] |
 
-Full tables: [development](results_dev.md), [test](results_test.md).
+1. **The gain over ABC did not hold up on the test years.** RMSE is slightly better everywhere, but no
+   difference is clear, ACC is a tie, and the rain CRPS in weeks 3-6 is slightly worse. Many variants were
+   compared on the same five development years, and new seeds do not protect against that.
+2. **Calibrate only on years the AI model has never seen.** This does hold on the test years. FuXi was trained
+   up to 2016, and its errors there are too small. Members made from the errors of 2017-18 instead of 2015-16
+   improve the CRPS of our model by 1.9% (rain) and 3.6% (temperature) in weeks 1-2, and by 1.3% for
+   temperature in weeks 3-6. Climatology, which does not use FuXi, gains nothing. Rain in weeks 3-6 shows no
+   effect on test. Tables: `python leak.py`, [results_leak_test.md](results_leak_test.md).
+3. **The leaked years are still fine for learning the mean.** Leaving them out, or matching their skill to
+   that of unseen years, did not clearly improve the RMSE once the spread was calibrated.
+4. **What helped on the development years:** light smoothing of the experts, which correct every cell on its
+   own (up to 6.7% in week-1 temperature); an ACC term in the loss; the neural operator, only together with these.
+5. **What did not:** winds and quantities derived from them, daily input, correcting every member
+   separately, a bigger network, moving the maps (it only learned to smooth), and global predictors from
+   observations since 1979.
 
-1. **On test the gain over ABC is almost all week 1** (rain +7%, temperature +13%). Weeks 2-5 are
-   ties and rain in week 6 is slightly worse, so part of the development gain did not carry over.
-   The Persistence++ expert alone does as well on test.
-2. **CRPS is not a win yet.** ABC with one tuned spread factor per week is as good or better.
-3. **Temperature is about 0.26 K too warm on test**, more than the experts it starts from. The
-   network seems to learn a constant offset from the few years after 2016.
-4. **Architecture hardly matters** (development years): U-Net, ViT, CNN, depth and width are
-   within about 1 point. Daily input and correcting every member separately do not help.
-5. **What helps:** starting from the experts instead of raw FuXi (7 points), skill matching (1 point),
-   the lagged average at weeks 3-6, and MSE for the mean with CRPS for the spread.
-6. **FuXi is unrealistically good in its own training years.** Week-2 rain skill of debiased FuXi over
-   climatology is 0.62 in 2012-2016 and 0.20 in 2017-2021. `experts.match_skill` corrects for it.
+Full tables: [development](results_dev.md), [test](results_test.md). In these, gains are against ABC as published.
 
 ## Extreme weeks
 
-`python extremes.py runs/updated_x5` gives the probability of a week beyond the 10th or 90th percentile of
-2002-2016 at the same cell and time of the year. It averages two forecasts: the share of calibrated
-members beyond the limit, and a small CNN trained on the events. Gain in Brier score over ABC with its own
-past errors, development years only, 95% intervals:
+`python extremes.py runs/final_unet+runs/final_fno --name final` gives the probability of a week beyond the
+10th or 90th percentile of 2002-2016 at the same cell and time of the year. It averages the share of calibrated
+members beyond the limit and a small CNN trained on the events. Gain in Brier score over ABC_strong in %:
 
-| | weeks 1-2 | years won | weeks 3-6 | years won |
+| | W1-2 development | W1-2 **test** | W3-6 development | W3-6 **test** |
 |---|---|---|---|---|
-| Hot | +21.7% [18.5, 24.5] | 5/5 | +6.6% [4.7, 8.2] | 5/5 |
-| Cold | +8.0% [3.7, 13.0] | 5/5 | +3.8% [1.8, 6.2] | 5/5 |
-| Dry | +6.9% [3.7, 9.2] | 4/5 | +0.8% [-0.1, 1.6] | 4/5 |
-| Heavy rain | +4.4% [3.3, 5.6] | 5/5 | +0.2% [-0.3, 0.7] | 2/5 |
+| Hot | **+10.4** | **+6.5** [0.6, 11.0] | **+5.9** | **+5.3** [0.1, 9.4] |
+| Cold | **+2.7** | +1.9 [-1.9, 6.3] | **+3.4** | **+2.5** [0.5, 5.4] |
+| Dry | +1.3 | -1.1 [-3.8, 1.2] | **+1.1** | +0.7 [-0.1, 1.3] |
+| Heavy rain | **+1.2** | +0.5 [-0.1, 1.2] | +0.1 | -0.1 [-0.5, 0.4] |
 
-The 509 start dates overlap: for hot weeks they hold only about 50 independent cases, for the other
-events 100-200. This version was chosen among about 80 variants on the same years, so expect somewhat
-less on new years. Not yet scored on the test years.
+Extremes are rare and the start dates overlap: the 509 development starts hold only about 50 to 200
+independent events of each kind. The development gains come after about 80 variants.
 
 ## Figures
+
+**These still show the earlier model `updated_x5` against ABC as published**, not the final model.
 
     python plots.py runs/updated_x5 --split test                     # all figures, about a minute
     python plots.py runs/updated_x5 --split test --only bias_maps    # one figure, a few seconds
@@ -144,11 +156,15 @@ What each part of the model adds, on the development years:
 
 ## Caveats
 
-- The test years have now been used for three models. Do not tune on them.
+- The test years have now been used for four models. Do not tune on them.
+- 2025-2026 is not untouched: early model choices still included those years. Only starts from October 2026
+  on are new.
+- The intervals resample blocks of start dates within the scored years. They do not include the
+  difference between years, so they are too narrow for a statement about future years.
 - Most ablations are one seed; differences below about 0.5 points mean nothing.
 - Skill matching takes 12 numbers from the validation years, so validation scores favour it.
 - `debias` and `persistence` are compact versions of Debias++ and Persistence++, not the tuned originals.
-- The 2022-2026 forecasts come from a different build of FuXi. That it equals the official one
-  has not been shown.
+- The 2022-2026 forecasts were run locally. Three official start dates run again this way agree with the
+  official files within sampling noise; differences below about 0.3 K or 0.7 mm/day in weeks 3-6 cannot be excluded.
 - `acc` uses anomalies from the previous 20 years, so it is lower than in the ABC tables of the
   baseline repository, which use 1981-2010.
