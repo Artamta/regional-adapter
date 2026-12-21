@@ -9,7 +9,7 @@ import torch
 import xarray as xr
 
 import experts
-from calibrate import calibrate, cases_for, ensemble_crps
+from calibrate import calibrate, cases_for, ensemble_crps, finished
 from data import load_config, load_data
 from evaluate import crps, run_config
 from model import build_model
@@ -100,13 +100,22 @@ def test_calibration_sees_only_the_past(data):
     for week in range(6):
         changed[init + 7 * (week + 1) * experts.DAY > init[250], week] *= 1.5
     for source in ("errors", "fuxi"):
-        options = {"source": source, "years": 20, "margin": 45, "members": 9}
+        options = {"source": source, "years": 20, "margin": 45, "members": 9, "unseen_since": 2017}
         run = lambda observed, i: calibrate(mean, members, observed, init, i, data.india[cells], 0, options)
         before, after, late = run(truth, row), run(changed, row), run(changed, np.array([299]))
         assert torch.equal(before, after), f"{source} sees the future"
         assert not torch.equal(run(truth, np.array([299])), late), f"{source} ignores the past"
         torch.testing.assert_close(before.mean(dim=1), mean[row], atol=2e-3, rtol=1e-3)
         assert (before[:, :, :, 0] >= 0).all(), "negative rain"
+
+
+def test_calibration_prefers_unseen_years(data):
+    """Late start dates learn their spread only from years FuXi never saw, early ones still
+    have a history."""
+    init, year = data.init, data.init.astype("datetime64[Y]").astype(int) + 1970
+    usable = finished(init, np.arange(len(init)), 20, 45, 2017).numpy()
+    assert not usable[:, year >= 2020][:, :, year < 2017].any()
+    assert usable[:, (year >= 2005) & (year < 2017)].any(axis=2).all()
 
 
 def test_crps_matches_definition():
@@ -124,7 +133,8 @@ def test_splits_do_not_overlap(data):
     hidden = np.concatenate([data.split["test"], data.split["final"]])
     assert not np.isin(cases_for("dev", data)[0], hidden).any(), "dev scores touch the test or final years"
     for run in Path("runs").glob("*/config.yaml"):
-        assert run_config(run.parent)["splits"] == load_config()["splits"], run
+        splits, now = run_config(run.parent)["splits"], load_config()["splits"]
+        assert all(splits[name] == now[name] for name in ("test", "recent", "final")), run
 
 
 if __name__ == "__main__":
@@ -136,7 +146,7 @@ if __name__ == "__main__":
         (test_no_future_leak, (cfg, *raw)), (test_lead_alignment, raw), (test_matches_abc_truth, (cfg, data)),
         (test_untrained_model_is_expert_average, (cfg, data)), (test_splits_do_not_overlap, (data,)),
         (test_yearly_update_sees_only_the_past, (cfg, data)), (test_crps_matches_definition, ()),
-        (test_calibration_sees_only_the_past, (data,)),
+        (test_calibration_sees_only_the_past, (data,)), (test_calibration_prefers_unseen_years, (data,)),
     ]
     for check, arguments in checks:
         check(*arguments)

@@ -10,6 +10,8 @@ The mean is not changed, so RMSE and ACC stay the same. Two sources of spread:
              factor with the lowest CRPS over the finished past forecasts
 
 Both are causal: a start date only uses forecasts whose target week has already ended.
+They learn from the years since `unseen_since`, because FuXi's errors are too small in the
+years it was trained on. Older years are only used while there are too few unseen cases.
 Rain is handled as its cube root, because its errors are strongly skewed.
 """
 
@@ -35,13 +37,16 @@ def ensemble_crps(members, target):
     return (ordered - target[:, None]).abs().mean(dim=1) - spread
 
 
-def finished(init, rows, years, margin):
+def finished(init, rows, years, margin, unseen_since, enough=40):
     """[6, len(rows), N] True where start date j may be used for start date rows[i]: its target
-    week is over, it is at most `years` old and within `margin` days of the same time of year."""
+    week is over, it is at most `years` old and within `margin` days of the same time of year.
+    With `enough` such cases since the year `unseen_since`, only those are used."""
     age = (init[rows][:, None] - init[None]) / DAY
     season = np.abs((age + 182.625) % 365.25 - 182.625)
     near = (season <= margin) & (age <= years * 365.25)
-    return torch.from_numpy(np.stack([near & (age >= 7 * (week + 1)) for week in range(6)]))
+    past = np.stack([near & (age >= 7 * (week + 1)) for week in range(6)])
+    unseen = past & (init >= np.datetime64(f"{unseen_since}-01-01"))
+    return torch.from_numpy(np.where(unseen.sum(axis=2, keepdims=True) >= enough, unseen, past))
 
 
 def root(field, rain):
@@ -117,10 +122,10 @@ def calibrate(mean, members, truth, init, rows, weights, rain, options, device="
     """
     mean, truth, weights = (torch.as_tensor(a).float().to(device) for a in (mean, truth, weights))
     if options["source"] == "errors":
-        usable = finished(init, rows, options["years"], options["margin"])
+        usable = finished(init, rows, options["years"], options["margin"], options["unseen_since"])
         shape = past_errors(mean, truth, usable, options["members"], rain)
     elif options["source"] == "fuxi":
-        usable = finished(init, rows, options["years"], 183)                    # all seasons
+        usable = finished(init, rows, options["years"], 183, options["unseen_since"])                    # all seasons
         shape = widened(mean, torch.as_tensor(members), truth, usable, weights, rain, rows)
     else:
         raise ValueError(f"unknown calibration.source: {options['source']}")
@@ -162,6 +167,7 @@ def predict_mean(run, cfg, data, cases):
     the first ones, so for the training years this is not an honest forecast."""
     from train import Trainer
     states = torch.load(run / "model.pt", weights_only=False)
+    states = {year: s if isinstance(s, list) else [s] for year, s in states.items()}     # early runs: one network, no list
     trainers = [Trainer(cfg, data, 0) for _ in states[2017]]
     years = data.init[cases].astype("datetime64[Y]").astype(int) + 1970
     result = np.empty((len(cases), 6, *data.scale.shape), np.float32)

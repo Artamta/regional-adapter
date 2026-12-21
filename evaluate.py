@@ -63,10 +63,15 @@ def score(forecast, crps_field, truth, clim, weights, targets):
 
 
 def run_config(run):
-    """Settings of a saved run, but always with the present splits: older runs were saved when
-    the final years still counted as development years, and must not be scored on them."""
-    cfg = yaml.safe_load((run / "config.yaml").read_text())
-    return {**cfg, "splits": load_config()["splits"]}
+    """Settings of a saved run, but scored with the present splits: older runs were saved when
+    the final years still counted as development years, and must not be scored on them.
+    The years a run was trained and stopped on stay its own. Settings that did not exist yet
+    get their present default."""
+    now, saved = load_config(), yaml.safe_load((run / "config.yaml").read_text())
+    cfg = {key: {**value, **saved.get(key, {})} if isinstance(value, dict) else saved.get(key, value)
+           for key, value in now.items()}
+    own = {name: saved["splits"][name] for name in ("train", "val")}
+    return {**cfg, "splits": {**now["splits"], **own}}
 
 
 class Scorer:

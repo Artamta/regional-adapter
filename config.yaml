@@ -70,5 +70,6 @@ train:
 calibration:                  # spread around the forecast mean, for any model and for ABC (calibrate.py)
   source: errors              # errors: the forecast's own past errors. fuxi: FuXi's members, widened
   years: 20                   # how far back the finished forecasts go
+  unseen_since: 2017          # first year FuXi was not trained on; earlier errors are too small
   margin: 45                  # errors: days either side of the same time of the year
   members: 51                 # errors: how many past errors make the ensemble
