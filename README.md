@@ -95,11 +95,30 @@ Full tables: [development](results_dev.md), [test](results_test.md).
 
 ## Figures
 
-![Scores by lead week](figures/scores_by_week.png)
+    python plots.py runs/updated_x5 --split test                     # all figures, about a minute
+    python plots.py runs/updated_x5 --split test --only bias_maps    # one figure, a few seconds
+
+The numbers are kept in `data/figures-<run>-<split>.npz` (`--recompute` renews them). Every figure
+is a PDF for the paper, without a title, and a PNG. Below: `updated_x5` on the test years 2019-2021.
+Intervals are 95%, from a paired bootstrap over blocks of 13 start dates.
+
+RMSE gain over ABC, for our model and for the simple expert it starts from:
+![Gain over ABC by lead week](figures/gain_by_week.png)
+Skill over climatology and anomaly correlation:
+![Skill by lead week](figures/skill_by_week.png)
+Mean error of the forecasts (the grid has no cells on the islands):
 ![Bias maps](figures/bias_maps.png)
-![Gain over ABC](figures/gain_over_abc.png)
-![Example forecast](figures/example_week2_rain.png)
+Where we gain and lose against ABC. Each cell is tested on its own, so some dots are chance:
+![Gain maps](figures/gain_maps.png)
+A typical monsoon forecast, chosen by rule and not by eye:
+![Example forecast](figures/example_rain.png)
+All-India mean of every forecast in the test years:
+![Time series](figures/time_series.png)
+Spread of the members against the error, and the rank of ERA5 among the members:
+![Ensemble reliability](figures/ensemble.png)
+FuXi is far better on the years it was trained on, which is why we match its skill:
 ![FuXi skill by year](figures/training_year_skill.png)
+What each part of the model adds, on the development years:
 ![Ablations](figures/ablations.png)
 
 ## Caveats
