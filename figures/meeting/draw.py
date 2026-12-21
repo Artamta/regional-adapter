@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, ".")
 import numpy as np
 import pandas as pd
+from matplotlib.colors import LinearSegmentedColormap
 
 import plots
 from plots import BLUE, BLUE_RED, GRAY, INK, MUTED, ORANGE, RAIN, colour_bar, draw_map, india_outline, plt
@@ -242,6 +243,164 @@ def extremes(_):
     save(figure, "extremes")
 
 
+METHODS = [("raw", ORANGE, "Raw FuXi"), ("abc", GREEN, "Improved ABC"), ("ours", BLUE, "Our model")]
+DRY_WET = LinearSegmentedColormap.from_list("dry_wet", ["#5c3305", "#b87a2b", "#e6cfa3", "#efefef", "#9ed3cd", "#2a8f88", "#04433c"])
+DAY = np.timedelta64(1, "D")
+
+
+def day(date, style="%-d %b %Y"):
+    return pd.Timestamp(date).strftime(style)
+
+
+def pattern(field, case, week, v, d):
+    """Anomaly correlation of one forecast map with the observed one, as in evaluate.py."""
+    a, b = (field - d["field_clim"])[case, week, v], (d["truth"] - d["field_clim"])[case, week, v]
+    return (a * b) @ d["weights"] / np.sqrt((a**2 @ d["weights"]) * (b**2 @ d["weights"]))
+
+
+def scores_by_week(d):
+    """ACC, RMSE and mean absolute bias of each week, and the same numbers as a table."""
+    weights, truth, table = d["weights"], d["truth"], []
+    figure, axes = canvas(1664, 740, 2, 3, sharex=True)
+    for v, (row, name, unit) in enumerate(zip(axes, ("Rainfall", "2 m temperature"), ("mm/day", "K"))):
+        for k, colour, label in [("clim", GRAY, "Climatology"), *METHODS]:
+            error = d[f"field_{k}"][:, :, v] - truth[:, :, v]
+            acc = d[f"acc_{k}"][0, :, v] if k != "clim" else np.full(6, np.nan)
+            rmse, bias = np.sqrt(error**2 @ weights).mean(axis=0), np.abs(error.mean(axis=0)) @ weights
+            style = dict(color=colour, marker="o" if k != "clim" else None, ms=8, ls="--" if k == "abc" else "-", label=label, zorder=2 + (k == "ours"))
+            for axis, value in zip(row, (acc, rmse, bias)):
+                axis.plot(WEEKS, value, **style)
+            table += [{"variable": d["targets"][v], "forecast": label, "week": w + 1, "acc": acc[w], "rmse": rmse[w],
+                       "mean_absolute_bias": bias[w], "all_india_bias": (error @ weights).mean(axis=0)[w]} for w in range(6)]
+        for axis, title in zip(row, ("ACC", f"RMSE [{unit}]", f"Mean absolute bias [{unit}]")):
+            axis.set(xticks=WEEKS, xlim=(0.8, 6.2), title=title, ylim=(0, 1.08 * axis.dataLim.y1))
+            axis.grid(axis="y")
+        row[0].set_ylabel(name, fontsize=20)
+        row[0].set_ylim(0, 1)
+    for axis in axes[1]:
+        axis.set_xlabel("Forecast week")
+    figure.legend(*axes[0, 1].get_legend_handles_labels(), loc="outside lower center", ncols=4, handlelength=3)
+    save(figure, "scores_by_week")
+    pd.DataFrame(table).to_csv(OUT / "scores_by_week.csv", index=False, float_format="%.3f")
+
+
+def series(d, v, weeks, name, anomaly):
+    """All-India weekly means of every forecast, placed at the middle of the target week."""
+    ground = d["field_clim"] if anomaly else 0 * d["truth"]
+    mean = {k: ((d["truth"] if k == "truth" else d[f"field_{k}"]) - ground)[:, :, v] @ d["weights"] for k in ("truth", "clim", "raw", "abc", "ours")}
+    figure, axes = canvas(1664, 740, len(weeks), 1, sharex=True, sharey=True)
+    for axis, week in zip(axes, weeks):
+        x = d["init"] + (7 * week - 3) * DAY
+        observed = mean["truth"][:, week - 1]
+        axis.fill_between(x, mean["clim"][:, week - 1], observed, color="#d5d9d7", lw=0, label="Gap to climatology")
+        axis.plot(x, observed, color=INK, lw=2.2, label="ERA5 (observed)")
+        axis.plot(x, mean["raw"][:, week - 1], color=ORANGE, lw=1.8, label="Raw FuXi")
+        axis.plot(x, mean["ours"][:, week - 1], color=BLUE, lw=2.6, label="Our model")
+        r = {k: np.sqrt(((mean[k] - mean["truth"])[:, week - 1] ** 2).mean()) for k in ("raw", "abc", "ours")}
+        axis.set_title(f"Forecast week {week}", fontsize=18, pad=6)
+        axis.set_title(f"RMSE of the all-India mean: raw {r['raw']:.2f}, ABC {r['abc']:.2f}, ours {r['ours']:.2f} {('mm/day', 'K')[v]}",
+                       loc="right", fontsize=16, pad=6, color="#46505c")
+        axis.set(xlim=(np.datetime64("2019-01-01"), np.datetime64("2022-02-01")))
+        axis.grid(axis="y")
+    figure.supylabel(("All-India rainfall [mm/day]", "All-India temperature anomaly [K]")[v], fontsize=18)
+    axes[-1].xaxis.set_major_locator(plots.matplotlib.dates.MonthLocator(bymonth=(1, 4, 7, 10)))
+    axes[-1].xaxis.set_major_formatter(plots.matplotlib.dates.DateFormatter("%b %Y"))
+    axes[-1].tick_params(axis="x", labelsize=16)
+    figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=4)
+    save(figure, name)
+
+
+def series_rain(d):
+    series(d, 0, (1, 2, 4), "series_rain", anomaly=False)
+
+
+def series_temperature(d):
+    series(d, 1, (1, 2, 4), "series_temperature", anomaly=True)
+
+
+def monsoon_spells(d):
+    """Wet and dry spells of the three monsoons: weekly rain anomaly, observed and forecast."""
+    mean = {k: ((d["truth"] if k == "truth" else d[f"field_{k}"]) - d["field_clim"])[:, :, 0] @ d["weights"] for k in ("truth", "raw", "ours")}
+    figure, axes = canvas(1664, 740, 3, 3, sharey=True)
+    for week, row in enumerate(axes):
+        middle = d["init"] + (7 * week + 4) * DAY
+        for axis, year in zip(row, (2019, 2020, 2021)):
+            part = (middle >= np.datetime64(f"{year}-06-01")) & (middle <= np.datetime64(f"{year}-09-30"))
+            x, observed = middle[part], mean["truth"][part, week]
+            axis.fill_between(x, 0, observed.clip(min=0), color="#7cc3bb", lw=0, label="Observed, wetter than normal")
+            axis.fill_between(x, 0, observed.clip(max=0), color="#dcb877", lw=0, label="Observed, drier than normal")
+            axis.axhline(0, color=INK, lw=1)
+            for k, colour, label in (METHODS[0], METHODS[2]):
+                axis.plot(x, mean[k][part, week], color=colour, lw=3, label=label)
+            r = [np.corrcoef(mean[k][part, week], observed)[0, 1] for k in ("raw", "ours")]
+            axis.text(0.02, 0.97, f"r = {number(r[1], 2).lstrip('+')} (raw {number(r[0], 2).lstrip('+')})", transform=axis.transAxes, va="top", fontsize=16)
+            axis.set(xlim=(np.datetime64(f"{year}-06-01"), np.datetime64(f"{year}-09-30")), ylim=(-7, 9), yticks=(-5, 0, 5))
+            axis.xaxis.set_major_locator(plots.matplotlib.dates.MonthLocator())
+            axis.xaxis.set_major_formatter(plots.matplotlib.dates.DateFormatter("%b" if week == 2 else ""))
+            axis.grid(axis="y")
+            if week == 0:
+                axis.set_title(f"Monsoon {year}", loc="center")
+        row[0].set_ylabel(f"Week {week + 1}", fontsize=20)
+    figure.supylabel("All-India rainfall anomaly [mm/day]", fontsize=18)
+    figure.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower center", ncols=4)
+    save(figure, "monsoon_spells")
+
+
+def events(d):
+    """The case studies, chosen from the observations only: the most extreme all-India weeks of the test years."""
+    observed = (d["truth"] - d["field_clim"])[:, 0] @ d["weights"]                                 # week 1 of every start = every observed week
+    month = (d["init"] + 4 * DAY).astype("datetime64[M]").astype(int) % 12 + 1
+    traceable = np.isin(d["init"] - 21 * DAY, d["init"])                                            # forecasts exist 1 to 4 weeks ahead
+    rules = [("dry", 0, -1, (6, 7, 8, 9)), ("wet", 0, 1, (6, 7, 8, 9)), ("hot", 1, 1, range(1, 13)), ("cold", 1, -1, (12, 1, 2)), ("missed", 1, -1, range(1, 13))]
+    return {name: (v, np.where(np.isin(month, months) & traceable, sign * observed[:, v], -np.inf).argmax()) for name, v, sign, months in rules}
+
+
+def case(d, name):
+    """One observed week and the forecasts of it from one to four weeks ahead. Number: map correlation (ACC)."""
+    v, first = events(d)[name]
+    outline, start, clim = india_outline(d), d["init"][first] + DAY, d["field_clim"]
+    cmap, bins = ((DRY_WET, np.array([-16, -8, -4, -2, -1, 1, 2, 4, 8, 16])), (BLUE_RED, np.array([-6, -4, -2, -1, -0.5, 0.5, 1, 2, 4, 6])))[v]
+    figure = plt.figure(figsize=(16.64, 7.4))
+    left, right = figure.subfigures(1, 2, width_ratios=(1, 1.95))
+    observed, grid = left.subplots(), right.subplots(3, 4)
+    anomaly = (d["truth"] - clim)[first, 0, v]
+    draw_map(observed, anomaly, d, outline, "", cmap, bins)
+    observed.set_title(f"Observed (ERA5)\n{day(start, '%-d %b')} to {day(start + 6 * DAY)}", loc="center")
+    observed.text(0.98, 0.05, f"all-India mean\n{number(anomaly @ d['weights'])} {('mm/day', 'K')[v]}", transform=observed.transAxes, ha="right", fontsize=18)
+    for week in range(4):
+        source = np.flatnonzero(d["init"] == d["init"][first] - 7 * week * DAY)[0]
+        assert np.allclose(d["truth"][source, week, v], d["truth"][first, 0, v], atol=1e-3)         # the same observed week
+        for axis, (k, _, label) in zip(grid[:, week], METHODS):
+            image = draw_map(axis, (d[f"field_{k}"] - clim)[source, week, v], d, outline, "", cmap, bins)
+            axis.text(0.99, 0.04, number(pattern(d[f"field_{k}"], source, week, v, d), 2).lstrip("+"), transform=axis.transAxes, ha="right", fontsize=17)
+            if week == 0:
+                axis.set_ylabel(label, fontsize=18)
+        grid[0, week].set_title(f"{week + 1} week{'s' * (week > 0)} ahead\nstarted {day(d['init'][source], '%-d %b')}", loc="center", fontsize=17)
+    colour_bar(right, image, grid, ("Rainfall anomaly [mm/day]", "Temperature anomaly [K]")[v], shrink=0.8, aspect=30)
+    save(figure, f"case_{name}")
+    print(name, day(start), "to", day(start + 6 * DAY), "all-India anomaly", round(float(anomaly @ d["weights"]), 2))
+
+
+def case_dry(d):
+    case(d, "dry")
+
+
+def case_wet(d):
+    case(d, "wet")
+
+
+def case_hot(d):
+    case(d, "hot")
+
+
+def case_cold(d):
+    case(d, "cold")
+
+
+def case_missed(d):
+    case(d, "missed")
+
+
 def cover(d):
     """Observed mean rain of the test years."""
     figure, axis = canvas(760, 800)
@@ -253,7 +412,8 @@ if __name__ == "__main__":
     if not CACHE.exists():
         numbers()
     fields = dict(np.load(CACHE))
-    drawings = [skill_by_week, maps_bias, maps_skill, example, ablations, dev_and_test, training_years, unseen_years, extremes, cover]
+    drawings = [skill_by_week, maps_bias, maps_skill, example, ablations, dev_and_test, training_years, unseen_years, extremes, cover,
+                scores_by_week, series_rain, series_temperature, monsoon_spells, case_dry, case_wet, case_hot, case_cold, case_missed]
     for draw in drawings:
         if len(sys.argv) == 1 or draw.__name__ in sys.argv[1:]:
             draw(fields)

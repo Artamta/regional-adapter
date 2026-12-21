@@ -13,6 +13,9 @@ forecast = centre, rescaled on finished forecasts
 members  = forecast + its own past errors in the same season, from years FuXi never saw
 ```
 
+![The whole method](figures/meeting/architecture.png)
+![Inside the networks](figures/meeting/network.png)
+
 ## Files
 
 | File | What it does |
@@ -126,9 +129,21 @@ independent events of each kind. The development gains come after about 80 varia
 
 ## Figures
 
-**These still show the earlier model `updated_x5` against ABC as published**, not the final model.
+The final model on the test years 2019-2021, from `python figures/meeting/draw.py` (diagrams: `architecture.py`).
+All of them are in `figures/meeting/`; the numbers of the first are in `scores_by_week.csv` there.
 
-Figures of the final model, at slide size: `figures/meeting/` (`python figures/meeting/draw.py`).
+![ACC, RMSE and bias by week](figures/meeting/scores_by_week.png)
+Wet and dry spells of the monsoon. The timing comes from FuXi, the correction fixes the level:
+![Monsoon spells](figures/meeting/monsoon_spells.png)
+Case studies, chosen from the observations only: the driest and hottest week, and one that every method missed.
+Also there: the wettest week and the coldest winter week.
+![Driest monsoon week](figures/meeting/case_dry.png)
+![Hottest week](figures/meeting/case_hot.png)
+![Coldest week, missed](figures/meeting/case_missed.png)
+
+### Earlier model
+
+**The figures below still show the earlier model `updated_x5` against ABC as published**, not the final model.
 
     python plots.py runs/updated_x5 --split test                     # all figures, about a minute
     python plots.py runs/updated_x5 --split test --only bias_maps    # one figure, a few seconds
