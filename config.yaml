@@ -67,6 +67,17 @@ train:
   networks: 1                 # train this many networks (seed, seed+1, ..) and average them
   device: cuda
 
+extremes:                     # probabilities of extreme weeks (extremes.py)
+  window: 30                  # limits: percentiles 10 and 90 of splits.train, this many days either side
+  min_rain: 1.0               # mm/day. Heavy rain counts where its limit, dry where a normal week, is above it
+  networks: 5
+  width: 16
+  dropout: 0.3
+  epochs: 60
+  patience: 15
+  lr: 3.0e-4
+  update_epochs: 2            # each January, on the finished years since calibration.unseen_since
+
 calibration:                  # spread around the forecast mean, for any model and for ABC (calibrate.py)
   source: errors              # errors: the forecast's own past errors. fuxi: FuXi's members, widened
   years: 20                   # how far back the finished forecasts go

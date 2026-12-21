@@ -9,13 +9,18 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import torch
+import xarray as xr
 import yaml
 
-from calibrate import calibrated_crps, cases_for
+from calibrate import calibrated_crps, cases_for, ensemble_crps
 from data import load_config, load_data, weekly
+from experts import DAY
 
 UNITS = {"tp": "mm/day", "t2m": "K"}
 METRICS = ["rmse", "crps", "cell_bias", "acc"]
+EVENTS = {"heavy rain": ("tp", 2, 1), "dry": ("tp", 0, -1), "hot": ("t2m", 2, 1), "cold": ("t2m", 0, -1)}
+                                     # variable, its limit (percentile 10, 50 or 90), +1 above or -1 below
 
 
 def load_abc(cfg, data, index):
@@ -187,6 +192,92 @@ class Scorer:
         table = pd.concat([self.reference_table(split), table])
         table.to_csv(run / f"scores_{split}.csv", index=False, float_format="%.5f")
         return table
+
+
+class Events:
+    """Extreme weeks: outside percentile 10 or 90 of the observed weeks of splits.train at the same
+    cell and time of the year. All arrays are [case, week, cell]; members [case, member, week, V, cell]."""
+
+    def __init__(self, cfg, data, cases):
+        self.data, self.cells, self.year = data, data.india > 0, data.init[cases].astype("datetime64[Y]")
+        self.truth = torch.from_numpy(weekly(data.truth[cases])[..., self.cells])
+        self.limits = self.find_limits(cfg, data, cases)                        # [case, week, 3, V, cell]
+        self.happened, self.weights = {}, {}
+        for name, (variable, which, sign) in EVENTS.items():
+            v = data.targets.index(variable)
+            self.happened[name] = (sign * (self.truth[:, :, v] - self.limits[:, :, which, v]) > 0).float()
+            weight = torch.isfinite(self.truth[:, :, v]) * torch.from_numpy(data.india[self.cells])
+            if variable == "tp":                    # no heavy rain in the dry season, no dry week in a desert
+                weight = weight * (self.limits[:, :, 2 if sign > 0 else 1, v] > cfg["extremes"]["min_rain"])
+            self.weights[name] = weight
+
+    def find_limits(self, cfg, data, cases):
+        first, last = cfg["splits"]["train"]
+        era5 = xr.open_zarr(Path(cfg["paths"]["cache"]) / "era5.zarr").sel(time=slice(str(first), str(last)))
+        daily = np.stack([era5[v].values for v in data.targets], axis=1)[..., self.cells]
+        total = np.cumsum(np.concatenate([np.zeros_like(daily[:1]), daily]), axis=0, dtype="f8")
+        week = torch.from_numpy((total[7:] - total[:-7]) / 7).float()           # every 7-day mean, by its last day
+        day_of_year = lambda t: ((t.astype("datetime64[D]") - t.astype("datetime64[Y]").astype("datetime64[D]")) / DAY).astype(int)
+        last_day = day_of_year(data.init[cases][:, None] + 7 * np.arange(1, 7) * DAY)
+        limits = torch.empty(366, 3, *week.shape[1:])
+        for day in np.unique(last_day):
+            gap = np.abs(day_of_year(era5.time.values[6:]) - day)
+            near = np.minimum(gap, 365 - gap) <= cfg["extremes"]["window"]
+            limits[day] = torch.quantile(week[torch.from_numpy(near)], torch.tensor([0.1, 0.5, 0.9]), dim=0)
+        return limits[torch.from_numpy(last_day)]
+
+    def probability(self, members, rows=slice(None)):
+        """Share of the members beyond the limit."""
+        limits, result = self.limits[rows].to(members.device), {}
+        for name, (variable, which, sign) in EVENTS.items():
+            v = self.data.targets.index(variable)
+            result[name] = (sign * (members[:, :, :, v] - limits[:, None, :, which, v]) > 0).float().mean(dim=1).cpu()
+        return result
+
+    def tail_crps(self, members, rows=slice(None)):
+        """CRPS that only counts what happens beyond the limit (threshold-weighted CRPS)."""
+        result = {}
+        for name, (variable, which, sign) in EVENTS.items():
+            v = self.data.targets.index(variable)
+            limit = self.limits[rows][:, :, which, v].to(members.device)
+            beyond = lambda x, t: sign * torch.maximum(sign * x, sign * t)
+            result[name] = torch.cat([ensemble_crps(beyond(m, t[:, None]), beyond(y, t)).cpu() for m, t, y in zip(
+                members[:, :, :, v].split(64), limit.split(64), self.truth[rows][:, :, v].to(members.device).split(64))])
+        return result
+
+    def table(self, probability, reference, rows, tails=None, draws=2000, block=13):
+        """Brier score gain over `reference` with a paired block bootstrap (as Scorer.intervals), and over
+        always saying 10%. auc: chance to rank an event above a non-event, 0.5 = none.
+        forecast, observed: mean probability and frequency. calibration_error: mean gap between the two
+        in ten probability bins. tail_crps: gain in the threshold-weighted CRPS, tails = (ours, reference)."""
+        count, result = len(rows), []
+        rng = np.random.default_rng(0)
+        sample = ((rng.integers(0, count, size=(draws, -(-count // block)))[..., None] + np.arange(block)) % count).reshape(draws, -1)[:, :count]
+        years = [np.flatnonzero(self.year[rows] == y) for y in np.unique(self.year[rows])]
+        for name in EVENTS:
+            for label, weeks in (("W1-2", slice(0, 2)), ("W3-6", slice(2, 6))):
+                y, w = self.happened[name][rows][:, weeks], self.weights[name][rows][:, weeks]
+                p, q = probability[name][:, weeks], reference[name][:, weeks]
+                by_date = lambda field: (field.nan_to_num() * w).sum(dim=(1, 2)).numpy()
+                mine, other, constant = (by_date((x - y) ** 2) for x in (p, q, torch.full_like(p, 0.1)))
+                gain = lambda a, b, s=np.arange(count): 100 * (1 - a[s].sum(axis=-1) / b[s].sum(axis=-1))
+                low, high = np.percentile(gain(mine, other, sample), [2.5, 97.5])
+                bins = (p * 1000).round().long().flatten()
+                hit, miss = (torch.zeros(1001).index_add(0, bins, (w * x).flatten()) for x in (y, 1 - y))
+                hit_share, miss_share = hit / hit.sum(), miss / miss.sum()
+                tenth = torch.arange(1001).div(100, rounding_mode="floor").clamp(max=9)
+                share = lambda field: torch.zeros(10).index_add(0, tenth, field)
+                gap = share((hit + miss) * torch.arange(1001) / 1000) - share(hit)
+                row = {"event": name, "weeks": label, "gain": gain(mine, other), "low": low, "high": high,
+                       "years": f"{sum(gain(mine, other, s) > 0 for s in years)}/{len(years)}",
+                       "over_climatology": gain(mine, constant), "reference_over_climatology": gain(other, constant),
+                       "auc": ((hit_share.flip(0).cumsum(0).flip(0) - hit_share / 2) * miss_share).sum().item(),
+                       "forecast": ((p * w).sum() / w.sum()).item(), "observed": ((y * w).sum() / w.sum()).item(),
+                       "calibration_error": (gap.abs().sum() / w.sum()).item()}
+                if tails:
+                    row["tail_crps"] = gain(*(by_date(t[name][:, weeks]) for t in tails))
+                result.append(row)
+        return pd.DataFrame(result)
 
 
 def summary(split):

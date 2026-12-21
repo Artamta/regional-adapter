@@ -22,6 +22,7 @@ corrected member = centre + spread factor x (FuXi member - FuXi mean)
 | `model.py` | the network: `unet`, `vit`, `cnn`, `mlp` or `global` |
 | `train.py` | training, yearly updates, forecasts; writes `runs/<name>/` |
 | `evaluate.py` | scores against raw FuXi, the experts and ABC; confidence intervals |
+| `extremes.py` | probabilities of heavy-rain, dry, hot and cold weeks |
 | `plots.py` | every figure in `figures/` |
 | `tests.py` | no future leak, lead alignment, agreement with the stored ABC truth, CRPS, splits |
 
@@ -94,6 +95,24 @@ Full tables: [development](results_dev.md), [test](results_test.md).
    the lagged average at weeks 3-6, and MSE for the mean with CRPS for the spread.
 6. **FuXi is unrealistically good in its own training years.** Week-2 rain skill of debiased FuXi over
    climatology is 0.62 in 2012-2016 and 0.20 in 2017-2021. `experts.match_skill` corrects for it.
+
+## Extreme weeks
+
+`python extremes.py runs/updated_x5` gives the probability of a week beyond the 10th or 90th percentile of
+2002-2016 at the same cell and time of the year. It averages two forecasts: the share of calibrated
+members beyond the limit, and a small CNN trained on the events. Gain in Brier score over ABC with its own
+past errors, development years only, 95% intervals:
+
+| | weeks 1-2 | years won | weeks 3-6 | years won |
+|---|---|---|---|---|
+| Hot | +21.7% [18.5, 24.5] | 5/5 | +6.6% [4.7, 8.2] | 5/5 |
+| Cold | +8.0% [3.7, 13.0] | 5/5 | +3.8% [1.8, 6.2] | 5/5 |
+| Dry | +6.9% [3.7, 9.2] | 4/5 | +0.8% [-0.1, 1.6] | 4/5 |
+| Heavy rain | +4.4% [3.3, 5.6] | 5/5 | +0.2% [-0.3, 0.7] | 2/5 |
+
+The 509 start dates overlap: for hot weeks they hold only about 50 independent cases, for the other
+events 100-200. This version was chosen among about 80 variants on the same years, so expect somewhat
+less on new years. Not yet scored on the test years.
 
 ## Figures
 
