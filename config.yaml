@@ -1,0 +1,55 @@
+# Every setting of an experiment. Override any of them on the command line:
+#   python train.py name=small model.width=16 train.lr=3e-4
+
+name: default                 # results go to runs/<name>/
+
+paths:
+  forecasts:                  # one YYYYMMDD.nc per start date
+    - data/source/archive_india    # 2002-2021, official FuXi-S2S reforecast
+    - data/source/hindcast_india   # 2022-2026, FuXi-S2S ONNX run locally
+  era5: data/source/era5
+  india_mask: data/source/india_mask.npz
+  abc_baseline: data/source/abc_baseline
+  cache: data                 # written by `python data.py`
+
+data:
+  inputs: [tp, t2m, msl, u850, v850, u500, v500, u250, v250]   # forecast variables the model sees
+  targets: [tp, t2m]          # variables it corrects
+  step_days: 7                # 7 = weekly means (6 steps), 1 = daily (42 steps). Scores are always weekly.
+  match_skill: true           # remove the unrealistic skill of FuXi's own training years (experts.py)
+  fuxi_trained_until: 2016
+
+splits:                       # start-date years, inclusive
+  train: [2002, 2016]         # FuXi itself was trained on these years
+  val: [2017, 2018]           # all model choices are made here
+  test: [2019, 2021]
+  recent: [2022, 2026]        # different FuXi build, so reported separately
+
+experts:                      # rolling corrections, see experts.py
+  use: [persistence]          # what the model starts from. Several are mixed with learned weights:
+                              # any of raw, debias, persistence, climatology
+  clim_years: 20
+  clim_margin: 15             # days either side of the target date
+  debias_years: 20
+  debias_margin: 35
+  shrink: 5                   # pseudo-cases pulling the debias correction to zero
+  ridge: 10                   # pseudo-cases pulling the regression to climatology
+
+model:
+  width: 16                   # U-Net channels at full resolution
+  layers: 2                   # transformer layers in latent space, 0 = plain U-Net
+  heads: 4
+  dropout: 0.2
+  residual: true              # add a learned correction on top of the expert mixture
+
+train:
+  loss: mse                   # mse | huber
+  bias_weight: 0.0            # extra penalty on the batch-mean error of every cell
+  region: india               # india | box : where the loss is computed
+  epochs: 60
+  patience: 12
+  batch_size: 32
+  lr: 1.0e-4
+  weight_decay: 0.05
+  seed: 0
+  device: cuda

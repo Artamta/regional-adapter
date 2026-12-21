@@ -1,0 +1,92 @@
+"""Run with `python tests.py`. Checks on the real cache."""
+
+import copy
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import torch
+import xarray as xr
+
+import experts
+from data import load_config, load_data
+from model import build_model
+
+
+def load_raw(cfg):
+    era5 = xr.open_zarr("data/era5.zarr")
+    forecast = xr.open_zarr("data/forecast.zarr")
+    truth = np.stack([era5.tp.values, era5.t2m.values], axis=1)
+    daily = forecast["mean"].sel(variable=["tp", "t2m"]).values
+    raw = daily.reshape(len(daily), 6, 7, *daily.shape[2:]).mean(axis=2)
+    return raw, truth, era5.time.values, forecast.init.values
+
+
+def test_no_future_leak(cfg, raw, truth, time, init):
+    """Changing every observation after a start date must not change its experts."""
+    cut = np.datetime64("2015-07-01", "ns")
+    changed = truth.copy()
+    changed[time > cut] += 50
+
+    def run(record):
+        observed = experts.observations(record, time, init, 6, 7, cfg["experts"])
+        return experts.compute_experts(raw, *observed, init, 7, cfg["experts"]), observed[2]
+
+    with ThreadPoolExecutor(2) as pool:
+        (before, seen), (after, seen_changed) = pool.map(run, (truth, changed))
+    past = init <= cut
+    for name in ("debias", "persistence", "climatology"):
+        assert np.array_equal(before[name][past], after[name][past]), f"{name} sees the future"
+        assert not np.array_equal(before[name][~past], after[name][~past]), f"{name} ignores the past"
+    assert np.array_equal(seen[past], seen_changed[past])
+
+
+def test_lead_alignment(raw, truth, time, init):
+    """Forecast day k must verify on start date + k: week 1 fits best without a shift."""
+    start = experts.day_index(init, time)[:2000]
+    error = {}
+    for shift in (-1, 0, 1):
+        observed = experts.step_means(truth, start + shift, 1, 7)
+        error[shift] = np.sqrt(((observed - raw[:2000, :1]) ** 2).mean(axis=(0, 1, 3, 4)))
+    assert (error[0] < error[-1]).all() and (error[0] < error[1]).all(), error
+
+
+def test_matches_abc_truth(cfg, data):
+    """Our truth and raw forecast equal those of the stored ABC baseline.
+
+    Raw forecasts are compared after 2016 only: skill matching changes the earlier ones."""
+    unseen = data.init >= np.datetime64("2017-01-01")
+    for v, (name, factor) in enumerate((("tp", 7), ("t2m", 1))):
+        for s in (0, 5):
+            abc = np.load(f"{cfg['paths']['abc_baseline']}/india_era5_{name}_W{s + 1}.npz")
+            assert np.array_equal(abc["init_dates"], data.init.astype("datetime64[D]"))
+            for key, ours in (("obs", data.truth), ("pred__raw_fuxi", data.forecasts["raw"])):
+                cells = ours[:, s, v][:, abc["lat_index"], abc["lon_index"]] * factor
+                rows = slice(None) if key == "obs" else unseen
+                np.testing.assert_allclose(cells[rows], abc[key][rows], rtol=1e-3, atol=2e-2)
+
+
+def test_untrained_model_is_expert_average(cfg, data):
+    model = build_model(cfg, data).eval()
+    with torch.no_grad():
+        output = model(data.x[:4], data.experts[:4])
+    torch.testing.assert_close(output, data.experts[:4].mean(dim=2), atol=1e-5, rtol=1e-5)
+
+
+def test_splits_do_not_overlap(data):
+    last_target = data.init + 42 * experts.DAY
+    assert last_target[data.split["train"]].max() < data.init[data.split["val"]].min()
+    assert last_target[data.split["val"]].max() < data.init[data.split["test"]].min()
+
+
+if __name__ == "__main__":
+    cfg = load_config()
+    with ThreadPoolExecutor(2) as pool:
+        raw, data = pool.submit(load_raw, cfg), pool.submit(load_data, copy.deepcopy(cfg))
+        raw, data = raw.result(), data.result()
+    checks = [
+        (test_no_future_leak, (cfg, *raw)), (test_lead_alignment, raw), (test_matches_abc_truth, (cfg, data)),
+        (test_untrained_model_is_expert_average, (cfg, data)), (test_splits_do_not_overlap, (data,)),
+    ]
+    for check, arguments in checks:
+        check(*arguments)
+        print("passed", check.__name__, flush=True)
