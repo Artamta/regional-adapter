@@ -119,3 +119,14 @@ input_variables:              # compare with see_all, which has all nine
   vars_tp_t2m: train.networks=3 train.seed=200 experts.smooth=[0,0.6,1,2] train.acc_weight=1 data.inputs=[tp,t2m]
   vars_msl: train.networks=3 train.seed=200 experts.smooth=[0,0.6,1,2] train.acc_weight=1 data.inputs=[tp,t2m,msl]
   vars_wind850: train.networks=3 train.seed=200 experts.smooth=[0,0.6,1,2] train.acc_weight=1 data.inputs=[tp,t2m,u850,v850]
+
+input_box_again:              # the same with other starting weights: is a difference real or luck?
+  see_cell_again: train.networks=3 train.seed=300 experts.smooth=[0,0.6,1,2] train.acc_weight=1 model.kind=mlp
+  see_india_again: train.networks=3 train.seed=300 experts.smooth=[0,0.6,1,2] train.acc_weight=1 model.margin=0
+  see_india_plus2_again: train.networks=3 train.seed=300 experts.smooth=[0,0.6,1,2] train.acc_weight=1 model.margin=2
+  see_all_again: train.networks=3 train.seed=300 experts.smooth=[0,0.6,1,2] train.acc_weight=1
+
+input_variables_again:
+  vars_tp_t2m_again: train.networks=3 train.seed=300 experts.smooth=[0,0.6,1,2] train.acc_weight=1 data.inputs=[tp,t2m]
+  vars_msl_again: train.networks=3 train.seed=300 experts.smooth=[0,0.6,1,2] train.acc_weight=1 data.inputs=[tp,t2m,msl]
+  vars_wind850_again: train.networks=3 train.seed=300 experts.smooth=[0,0.6,1,2] train.acc_weight=1 data.inputs=[tp,t2m,u850,v850]

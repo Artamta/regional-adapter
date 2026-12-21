@@ -1,0 +1,102 @@
+name: vars_msl
+paths:
+  forecasts:
+  - data/source/archive_india
+  - data/source/hindcast_india
+  era5: data/source/era5
+  india_mask: data/source/india_mask.npz
+  abc_baseline: data/source/abc_baseline
+  cache: data
+data:
+  inputs:
+  - tp
+  - t2m
+  - msl
+  targets:
+  - tp
+  - t2m
+  anomalies: false
+  wind_features: []
+  step_days: 7
+  match_skill: false
+  match_years:
+  - 2017
+  - 2018
+  match_noise: true
+  fuxi_trained_until: 2016
+splits:
+  train:
+  - 2002
+  - 2016
+  val:
+  - 2017
+  - 2018
+  test:
+  - 2019
+  - 2021
+  recent:
+  - 2022
+  - 2024
+  final:
+  - 2025
+  - 2026
+experts:
+  use:
+  - debias
+  - lagged
+  - persistence
+  smooth:
+  - 0
+  - 0.6
+  - 1
+  - 2
+  clim_years: 20
+  clim_margin: 15
+  debias_years: 20
+  debias_margin: 35
+  lag_days: 7
+  shrink: 5
+  ridge: 10
+model:
+  members: shared
+  kind: unet
+  width: 16
+  layers: 2
+  heads: 4
+  dropout: 0.2
+  residual: true
+  margin: null
+  displacement: false
+train:
+  loss: mse+crps
+  acc_weight: 1
+  region: india
+  sample_members: 51
+  epochs: 40
+  patience: 8
+  lr: 0.0001
+  update_epochs: 2
+  update_from: 2017
+  update_lr: 0.0001
+  batch_size: 32
+  weight_decay: 0.05
+  seed: 200
+  networks: 3
+  device: cuda
+extremes:
+  window: 30
+  min_rain: 1.0
+  networks: 5
+  width: 16
+  dropout: 0.3
+  epochs: 60
+  patience: 15
+  lr: 0.0003
+  update_epochs: 2
+calibration:
+  rescale: 100
+  source: errors
+  years: 20
+  unseen_since: 2017
+  margin: 45
+  members: 51
