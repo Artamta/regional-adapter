@@ -2,16 +2,18 @@
 
 import copy
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import torch
 import xarray as xr
 
 import experts
+from calibrate import calibrate, cases_for, ensemble_crps
 from data import load_config, load_data
-from evaluate import crps
+from evaluate import crps, run_config
 from model import build_model
-from train import Trainer, ensemble_crps
+from train import Trainer
 
 
 def load_raw(cfg):
@@ -86,6 +88,27 @@ def test_yearly_update_sees_only_the_past(cfg, data):
     assert data.init[used[0]].min() >= np.datetime64("2017-01-01")
 
 
+def test_calibration_sees_only_the_past(data):
+    """Changing every forecast error that ends after a start date must not change its members,
+    and the members must keep the forecast mean."""
+    cells, cases = data.india > 0, data.split["train"][-300:]
+    pick = lambda field: torch.from_numpy(field[cases][..., cells])
+    mean, truth, init = pick(data.forecasts["debias"]), pick(data.truth), data.init[cases]
+    mean[:, :, 0] = mean[:, :, 0].clamp(min=0)                                  # as every model does
+    members = mean[:, None] + data.deviation[cases][:, :9].cpu()[..., torch.from_numpy(cells)] * torch.from_numpy(data.scale[..., cells])
+    row, changed = np.array([250]), truth.clone()
+    for week in range(6):
+        changed[init + 7 * (week + 1) * experts.DAY > init[250], week] *= 1.5
+    for source in ("errors", "fuxi"):
+        options = {"source": source, "years": 20, "margin": 45, "members": 9}
+        run = lambda observed, i: calibrate(mean, members, observed, init, i, data.india[cells], 0, options)
+        before, after, late = run(truth, row), run(changed, row), run(changed, np.array([299]))
+        assert torch.equal(before, after), f"{source} sees the future"
+        assert not torch.equal(run(truth, np.array([299])), late), f"{source} ignores the past"
+        torch.testing.assert_close(before.mean(dim=1), mean[row], atol=2e-3, rtol=1e-3)
+        assert (before[:, :, :, 0] >= 0).all(), "negative rain"
+
+
 def test_crps_matches_definition():
     members, truth = torch.randn(3, 7, 5), torch.randn(3, 5)
     pairs = (members[:, :, None] - members[:, None]).abs().sum(dim=(1, 2)) / (2 * 7 * 6)
@@ -98,6 +121,10 @@ def test_splits_do_not_overlap(data):
     last_target = data.init + 42 * experts.DAY
     assert last_target[data.split["train"]].max() < data.init[data.split["val"]].min()
     assert last_target[data.split["val"]].max() < data.init[data.split["test"]].min()
+    hidden = np.concatenate([data.split["test"], data.split["final"]])
+    assert not np.isin(cases_for("dev", data)[0], hidden).any(), "dev scores touch the test or final years"
+    for run in Path("runs").glob("*/config.yaml"):
+        assert run_config(run.parent)["splits"] == load_config()["splits"], run
 
 
 if __name__ == "__main__":
@@ -109,6 +136,7 @@ if __name__ == "__main__":
         (test_no_future_leak, (cfg, *raw)), (test_lead_alignment, raw), (test_matches_abc_truth, (cfg, data)),
         (test_untrained_model_is_expert_average, (cfg, data)), (test_splits_do_not_overlap, (data,)),
         (test_yearly_update_sees_only_the_past, (cfg, data)), (test_crps_matches_definition, ()),
+        (test_calibration_sees_only_the_past, (data,)),
     ]
     for check, arguments in checks:
         check(*arguments)

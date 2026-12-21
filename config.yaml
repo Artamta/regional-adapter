@@ -64,3 +64,9 @@ train:
   seed: 0
   networks: 1                 # train this many networks (seed, seed+1, ..) and average them
   device: cuda
+
+calibration:                  # spread around the forecast mean, for any model and for ABC (calibrate.py)
+  source: errors              # errors: the forecast's own past errors. fuxi: FuXi's members, widened
+  years: 20                   # how far back the finished forecasts go
+  margin: 45                  # errors: days either side of the same time of the year
+  members: 51                 # errors: how many past errors make the ensemble
