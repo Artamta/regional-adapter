@@ -23,21 +23,13 @@ import pandas as pd
 import torch
 import yaml
 
+from calibrate import ensemble_crps
 from data import LEAD_DAYS, load_config, load_data, weekly
 from evaluate import Scorer
 from experts import DAY
 from model import build_model
 
 matplotlib.use("Agg")
-
-
-def ensemble_crps(members, target):
-    """Fair CRPS over axis 1."""
-    count = members.shape[1]
-    ordered = members.sort(dim=1).values
-    rank = torch.arange(count, device=members.device) * 2 - count + 1
-    spread = (rank.view(1, -1, *[1] * (target.ndim - 1)) * ordered).sum(dim=1) / (count * (count - 1))
-    return (ordered - target[:, None]).abs().mean(dim=1) - spread
 
 
 class Loss:

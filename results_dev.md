@@ -5,6 +5,7 @@ skill, rmse, crps: gain over ABC in %. cell_bias in mm/day or K.
 | method | skill | rmse tp W1-2 | rmse tp W3-6 | rmse t2m W1-2 | rmse t2m W3-6 | crps tp W1-2 | crps tp W3-6 | crps t2m W1-2 | crps t2m W3-6 |
 |---|---|---|---|---|---|---|---|---|---|
 | updated_x5 | +5.3 | +4.1 | +0.3 | +12.1 | +4.7 | +15.9 | +3.3 | +20.5 | +6.8 |
+| updated_x5_errors | +5.3 | +4.1 | +0.3 | +12.1 | +4.7 | +24.2 | +6.9 | +30.3 | +8.0 |
 | default_x5 | +5.1 | +4.0 | +0.4 | +11.8 | +4.4 | +17.9 | +3.7 | +20.9 | +5.8 |
 | layers4_x5 | +5.1 | +4.1 | +0.3 | +11.7 | +4.4 | +18.0 | +3.3 | +20.5 | +6.2 |
 | layers4 | +5.0 | +3.9 | +0.3 | +11.6 | +4.4 | +17.5 | +2.6 | +20.0 | +6.2 |
@@ -46,6 +47,7 @@ skill, rmse, crps: gain over ABC in %. cell_bias in mm/day or K.
 | method | cell_bias tp W1-2 | cell_bias tp W3-6 | cell_bias t2m W1-2 | cell_bias t2m W3-6 | acc tp W1-2 | acc tp W3-6 | acc t2m W1-2 | acc t2m W3-6 |
 |---|---|---|---|---|---|---|---|---|
 | updated_x5 | 0.172 | 0.147 | 0.082 | 0.116 | 0.634 | 0.203 | 0.769 | 0.414 |
+| updated_x5_errors | 0.172 | 0.147 | 0.082 | 0.116 | 0.634 | 0.203 | 0.769 | 0.414 |
 | default_x5 | 0.212 | 0.165 | 0.097 | 0.127 | 0.633 | 0.216 | 0.767 | 0.409 |
 | layers4_x5 | 0.199 | 0.155 | 0.096 | 0.125 | 0.633 | 0.211 | 0.767 | 0.410 |
 | layers4 | 0.225 | 0.180 | 0.098 | 0.128 | 0.631 | 0.215 | 0.766 | 0.410 |

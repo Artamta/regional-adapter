@@ -11,7 +11,8 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from data import load_data, weekly
+from calibrate import calibrated_crps, cases_for
+from data import load_config, load_data, weekly
 
 UNITS = {"tp": "mm/day", "t2m": "K"}
 METRICS = ["rmse", "crps", "cell_bias", "acc"]
@@ -61,11 +62,20 @@ def score(forecast, crps_field, truth, clim, weights, targets):
     return pd.DataFrame(rows)
 
 
+def run_config(run):
+    """Settings of a saved run, but always with the present splits: older runs were saved when
+    the final years still counted as development years, and must not be scored on them."""
+    cfg = yaml.safe_load((run / "config.yaml").read_text())
+    return {**cfg, "splits": load_config()["splits"]}
+
+
 class Scorer:
     """Scores predictions; keeps the scores of raw FuXi, the experts and ABC."""
 
     def __init__(self, cfg, data):
         self.cfg, self.data, self.references, self.spread = cfg, data, {}, None
+        self.abc_crps = {}                           # split -> CRPS field of ABC_errors
+        self.calibration = cfg.get("calibration") or load_config()["calibration"]     # older runs have none
         self.cells = data.india > 0
 
     def table(self, forecast, index, crps_field=None):
@@ -94,7 +104,8 @@ class Scorer:
 
     def reference_table(self, split):
         """raw and ABC are also scored as ensembles: FuXi's members moved to their mean.
-        ABC_calibrated also widens the spread by the best factor of the validation years."""
+        ABC_calibrated also widens the spread by the best factor of the validation years.
+        ABC_errors has its own past errors as members, as our calibrated runs (calibrate.py)."""
         if split not in self.references:
             d, index, tables = self.data, self.data.split[split], []
             methods = {name: weekly(field[index]) for name, field in d.forecasts.items()}
@@ -113,12 +124,22 @@ class Scorer:
                     crps_field = np.full_like(field, np.nan)
                     crps_field[..., self.cells] = crps(members.astype(np.float32), truth[..., self.cells])
                 tables.append(self.table(field, index, crps_field).assign(method=name))
+            tables.append(self.table(methods["ABC"], index, self.abc_errors(split)).assign(method="ABC_errors"))
             self.references[split] = pd.concat(tables)
         return self.references[split]
 
+    def abc_errors(self, split):
+        """CRPS field of ABC with its own past errors as members, the strongest reference."""
+        if split not in self.abc_crps:
+            mean = load_abc(self.cfg, self.data, cases_for(split, self.data)[0])
+            options = {**self.calibration, "source": "errors"}
+            self.abc_crps[split] = calibrated_crps(mean, split, self.data, options, self.cfg["train"]["device"])
+        return self.abc_crps[split]
+
     def intervals(self, run, split, draws=2000, block=13):
-        """Gain of a run over ABC with 95% intervals: circular block bootstrap over start
-        dates (13 dates, about six weeks, per block), paired between the two."""
+        """Gain of a run over ABC (crps: over ABC_errors) with 95% intervals: circular block
+        bootstrap over start dates (13 dates, about six weeks, per block), paired between the two.
+        `years` counts the calendar years in which the run is better."""
         stored, d, index = np.load(run / "prediction.npz"), self.data, self.data.split[split]
         rows = np.searchsorted(stored["index"], index)
         weights, cells = d.india[self.cells], self.cells
@@ -129,6 +150,9 @@ class Scorer:
             fa, ta = f - clim, truth - clim
             by_date.setdefault("rmse", []).append(np.sqrt((f - truth) ** 2 @ weights))
             by_date.setdefault("acc", []).append((fa * ta) @ weights / np.sqrt((fa**2 @ weights) * (ta**2 @ weights)))
+        if "crps" in stored:
+            by_date["crps"] = [field[..., cells] @ weights for field in (stored["crps"][rows], self.abc_errors(split))]
+        year = d.init[index].astype("datetime64[Y]")
         rng, n = np.random.default_rng(0), len(index)
         starts = rng.integers(0, n, size=(draws, -(-n // block)))
         sample = ((starts[..., None] + np.arange(block)) % n).reshape(draws, -1)[:, :n]
@@ -137,9 +161,14 @@ class Scorer:
             for v, name in enumerate(d.targets):
                 for label, weeks in (("W1-2", slice(0, 2)), ("W3-6", slice(2, 6))):
                     a, b = (np.nanmean(x[:, weeks, v], axis=1) for x in (mine, abc))
-                    gain = lambda s: 100 * (1 - np.nanmean(a[s], -1) / np.nanmean(b[s], -1)) if metric == "rmse" else np.nanmean(a[s], -1) - np.nanmean(b[s], -1)
+                    if metric == "acc":
+                        gain = lambda s: np.nanmean(a[s], -1) - np.nanmean(b[s], -1)
+                    else:
+                        gain = lambda s: 100 * (1 - np.nanmean(a[s], -1) / np.nanmean(b[s], -1))
                     low, high = np.percentile(gain(sample), [2.5, 97.5])
-                    rows.append({"metric": metric, "variable": name, "weeks": label, "gain": gain(np.arange(n)), "low": low, "high": high})
+                    won = [gain(np.flatnonzero(year == y)) > 0 for y in np.unique(year)]
+                    rows.append({"metric": metric, "variable": name, "weeks": label, "gain": gain(np.arange(n)),
+                                 "low": low, "high": high, "years": f"{sum(won)}/{len(won)}"})
         return pd.DataFrame(rows)
 
     def score_run(self, run, split):
@@ -193,12 +222,12 @@ if __name__ == "__main__":
     parser.add_argument("--split", default="dev", choices=["dev", "val", "recent", "test", "final"])
     args = parser.parse_args()
     for run in args.runs:
-        cfg = yaml.safe_load((run / "config.yaml").read_text())
+        cfg = run_config(run)
         scorer = Scorer(cfg, load_data(cfg))
         scorer.score_run(run, args.split)
         table = scorer.intervals(run, args.split)
         table.to_csv(run / f"intervals_{args.split}.csv", index=False, float_format="%.4f")
-        print(f"{run.name}: gain over ABC (rmse in %, acc absolute), 95% interval\n{table.round(3).to_string(index=False)}\n")
+        print(f"{run.name}: gain over ABC (rmse in %, acc absolute) and ABC_errors (crps in %), 95% interval\n{table.round(3).to_string(index=False)}\n")
     text = summary(args.split)
     Path(f"results_{args.split}.md").write_text(text)
     print(text)
