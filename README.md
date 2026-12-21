@@ -131,6 +131,7 @@ independent events of each kind. The development gains come after about 80 varia
 
 The final model on the test years 2019-2021, from `python figures/meeting/draw.py` (diagrams: `architecture.py`).
 All of them are in `figures/meeting/`; the numbers of the first are in `scores_by_week.csv` there.
+`python figures/meeting/single.py` draws about 100 more, one panel each (regions, ten cities, single years, cases), in `figures/single/`.
 
 ![ACC, RMSE and bias by week](figures/meeting/scores_by_week.png)
 Wet and dry spells of the monsoon. The timing comes from FuXi, the correction fixes the level:
